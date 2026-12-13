@@ -132,6 +132,19 @@ export function DashboardView({
         qualityMode,
         forceVirtualDisplay: dev.prefer_virtual_display,
       });
+      await api.openRemoteViewer({
+        targetIp: res.target_ip,
+        streamPort: res.stream_port,
+        meshSecret: res.mesh_secret,
+        targetName: res.target_name,
+        width: res.tier.width,
+        height: res.tier.height,
+        fps: res.tier.fps,
+        bitrateKbps: res.tier.bitrate_kbps,
+        qualityMode,
+        measuredMbps: res.measured_mbps,
+        measuredRttMs: res.measured_rtt_ms,
+      });
       setNotice(
         t("streamStarted", {
           name: res.target_name,
@@ -141,7 +154,6 @@ export function DashboardView({
           rtt: res.measured_rtt_ms,
         }),
       );
-      await api.openControlToolbar(dev.device_name);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -188,12 +200,9 @@ export function DashboardView({
               <span className={`chip ${runtime.easytier_ready ? "ok" : "warn"}`}>
                 {runtime.easytier_ready ? t("easytierReady") : t("easytierMissing")}
               </span>
-              <span className={`chip ${runtime.moonlight_ready ? "ok" : "warn"}`}>
-                {runtime.moonlight_ready ? t("moonlightReady") : t("moonlightMissing")}
-              </span>
-              <span className={`chip ${runtime.sunshine_online ? "ok" : "warn"}`}>
-                {runtime.sunshine_online
-                  ? t("embeddedReady", { name: runtime.sunshine_hostname ?? "FreeDesk" })
+              <span className={`chip ${runtime.capture_ready ? "ok" : "warn"}`}>
+                {runtime.capture_ready
+                  ? t("embeddedReady", { name: runtime.encoder_name ?? "H.264" })
                   : t("embeddedStarting")}
               </span>
               {runtime.easytier_error && (

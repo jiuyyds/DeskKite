@@ -50,10 +50,8 @@ pub struct DaemonStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeStatus {
     pub easytier_ready: bool,
-    pub moonlight_ready: bool,
-    pub sunshine_online: bool,
-    pub sunshine_hostname: Option<String>,
-    pub sunshine_credentials_saved: bool,
+    pub capture_ready: bool,
+    pub encoder_name: Option<String>,
     pub is_elevated_or_service: bool,
     pub active_stream_target: Option<String>,
     pub active_quality_tier: Option<QualityTier>,
@@ -65,6 +63,8 @@ pub struct RuntimeStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamConnectResult {
     pub target_ip: String,
+    pub stream_port: u16,
+    pub mesh_secret: String,
     pub target_name: String,
     pub app_name: String,
     pub tier: QualityTier,
@@ -118,10 +118,6 @@ pub enum IpcRequest {
     },
     GetRuntimeStatus,
     GetActiveMeshSecret,
-    ConfigureSunshineAuth {
-        username: String,
-        password: String,
-    },
     StartMesh {
         network_name: String,
         network_secret: String,

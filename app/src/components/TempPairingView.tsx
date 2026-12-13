@@ -196,6 +196,19 @@ export function TempPairingView({
         qualityMode,
         forceVirtualDisplay: session.hostPreferVirtualDisplay,
       });
+      await api.openRemoteViewer({
+        targetIp: res.target_ip,
+        streamPort: res.stream_port,
+        meshSecret: res.mesh_secret,
+        targetName: res.target_name,
+        width: res.tier.width,
+        height: res.tier.height,
+        fps: res.tier.fps,
+        bitrateKbps: res.tier.bitrate_kbps,
+        qualityMode,
+        measuredMbps: res.measured_mbps,
+        measuredRttMs: res.measured_rtt_ms,
+      });
       setNotice(
         t("streamStarted", {
           name: res.target_name,
@@ -205,7 +218,6 @@ export function TempPairingView({
           rtt: res.measured_rtt_ms,
         }),
       );
-      await api.openControlToolbar(session.hostName);
     } catch (err) {
       setError(String(err));
     } finally {

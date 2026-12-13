@@ -7,7 +7,6 @@ import type {
   DisplayReport,
   OtpSentResult,
   QualityMode,
-  QualityTier,
   RuntimeStatus,
   StreamConnectResult,
   TempPairingCreateResponse,
@@ -19,8 +18,6 @@ import type {
 export const api = {
   getBootstrap: () => invoke<AppBootstrapState>("get_bootstrap"),
   getRuntimeStatus: () => invoke<RuntimeStatus>("get_runtime_status"),
-  configureSunshineAuth: (username: string, password: string) =>
-    invoke<void>("configure_sunshine_auth", { username, password }),
   startRemoteControl: (params: {
     targetIp: string;
     targetName: string;
@@ -35,8 +32,32 @@ export const api = {
       qualityMode: params.qualityMode,
       forceVirtualDisplay: params.forceVirtualDisplay,
     }),
-  switchStreamQuality: (qualityMode: QualityMode) =>
-    invoke<QualityTier>("switch_stream_quality", { qualityMode }),
+  openRemoteViewer: (params: {
+    targetIp: string;
+    streamPort: number;
+    meshSecret: string;
+    targetName: string;
+    width: number;
+    height: number;
+    fps: number;
+    bitrateKbps: number;
+    qualityMode: QualityMode;
+    measuredMbps: number;
+    measuredRttMs: number;
+  }) =>
+    invoke<void>("open_remote_viewer", {
+      targetIp: params.targetIp,
+      streamPort: params.streamPort,
+      meshSecret: params.meshSecret,
+      targetName: params.targetName,
+      width: params.width,
+      height: params.height,
+      fps: params.fps,
+      bitrateKbps: params.bitrateKbps,
+      qualityMode: params.qualityMode,
+      measuredMbps: params.measuredMbps,
+      measuredRttMs: params.measuredRttMs,
+    }),
   sendEmailOtp: (email: string) => invoke<OtpSentResult>("send_email_otp", { email }),
   loginWithOtp: (email: string, code: string, deviceName: string | null) =>
     invoke<DaemonStatus>("login_with_otp", { email, code, deviceName }),

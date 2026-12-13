@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use freedesk_core::ipc::DisplayReport;
 use serde::{Deserialize, Serialize};
@@ -8,15 +8,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
-use crate::credentials::{
-    default_embedded_sunshine_auth_path, default_sunshine_auth_path, load_sunshine_auth,
-};
 use crate::display::probe_active_displays;
-use crate::embedded_sunshine::{
-    EMBEDDED_SUNSHINE_HTTPS_PORT, EMBEDDED_SUNSHINE_HTTP_PORT, EMBEDDED_SUNSHINE_WEBUI_PORT,
-};
 use crate::ipc_server::DaemonState;
-use crate::sunshine::{self, EXTERNAL_SUNSHINE_HTTP_PORT, EXTERNAL_SUNSHINE_WEBUI_PORT};
+use crate::native_stream::server::{stream_control_port, stream_port};
 
 pub const DEFAULT_GATEWAY_PORT: u16 = 48190;
 const MAX_BURST_BYTES: usize = 4 * 1024 * 1024;
@@ -25,28 +19,29 @@ const MAX_BURST_BYTES: usize = 4 * 1024 * 1024;
 pub struct HostCapabilities {
     pub allow_remote: bool,
     pub hostname: String,
-    pub sunshine_online: bool,
-    #[serde(default = "default_external_http_port")]
-    pub sunshine_http_port: u16,
-    pub sunshine_https_port: u16,
+    pub native_stream_online: bool,
+    pub stream_port: u16,
+    pub encoder_hint: Option<String>,
     pub recommended_app: String,
     pub used_virtual_display: bool,
     pub display: Option<DisplayReport>,
 }
 
-fn default_external_http_port() -> u16 {
-    EXTERNAL_SUNSHINE_HTTP_PORT
-}
-
-#[derive(Debug, Deserialize)]
-struct PairPinBody {
-    pin: String,
-    client_name: Option<String>,
-}
-
 #[derive(Debug, Deserialize)]
 struct SessionStartBody {
     controller_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct VerifySecretBody {
+    secret: String,
+    controller_name: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CaptureHealth {
+    pub online: bool,
+    pub encoder: Option<String>,
 }
 
 pub fn gateway_port() -> u16 {
@@ -65,6 +60,61 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+pub async fn probe_capture_health() -> CaptureHealth {
+    let port = stream_control_port();
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_millis(800))
+        .build()
+    else {
+        return CaptureHealth {
+            online: false,
+            encoder: None,
+        };
+    };
+
+    let Ok(res) = client
+        .get(format!("http://127.0.0.1:{port}/internal/health"))
+        .send()
+        .await
+    else {
+        return CaptureHealth {
+            online: false,
+            encoder: None,
+        };
+    };
+
+    if !res.status().is_success() {
+        return CaptureHealth {
+            online: false,
+            encoder: None,
+        };
+    }
+
+    let encoder = res
+        .json::<serde_json::Value>()
+        .await
+        .ok()
+        .and_then(|v| v.get("encoder").and_then(|s| s.as_str()).map(ToString::to_string));
+
+    CaptureHealth {
+        online: true,
+        encoder,
+    }
+}
+
+pub async fn disconnect_capture_agent() {
+    let port = stream_control_port();
+    if let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_millis(800))
+        .build()
+    {
+        let _ = client
+            .post(format!("http://127.0.0.1:{port}/internal/disconnect"))
+            .send()
+            .await;
+    }
 }
 
 pub async fn is_authorized_secret(state: &Arc<RwLock<DaemonState>>, provided: Option<&str>) -> bool {
@@ -102,10 +152,10 @@ pub async fn run_host_gateway(state: Arc<RwLock<DaemonState>>) -> Result<(), Str
 
     loop {
         match listener.accept().await {
-            Ok((stream, _peer)) => {
+            Ok((stream, peer)) => {
                 let st = Arc::clone(&state);
                 tokio::spawn(async move {
-                    if let Err(e) = handle_connection(stream, st).await {
+                    if let Err(e) = handle_connection(stream, peer.ip().is_loopback(), st).await {
                         warn!("gateway connection error: {e}");
                     }
                 });
@@ -139,6 +189,7 @@ async fn write_http_json(
 
 async fn handle_connection(
     mut stream: TcpStream,
+    is_loopback: bool,
     state: Arc<RwLock<DaemonState>>,
 ) -> Result<(), String> {
     let started = Instant::now();
@@ -230,6 +281,60 @@ async fn handle_connection(
         .await;
     }
 
+    // Loopback-only internal coordination between FreeDeskService (Session 0) and --capture-agent (Console Session)
+    if is_loopback && method == "POST" && path == "/internal/verify-secret" {
+        let parsed: VerifySecretBody = match serde_json::from_slice(&body) {
+            Ok(p) => p,
+            Err(e) => {
+                return write_http_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &serde_json::json!({ "ok": false, "error": e.to_string() }),
+                )
+                .await;
+            }
+        };
+        if !is_authorized_secret(&state, Some(&parsed.secret)).await {
+            return write_http_json(
+                &mut stream,
+                403,
+                "Forbidden",
+                &serde_json::json!({ "ok": false, "error": "invalid secret" }),
+            )
+            .await;
+        }
+        let allow_remote = {
+            let guard = state.read().await;
+            guard.session.as_ref().map(|s| s.allow_remote).unwrap_or(true)
+        };
+        if !allow_remote {
+            return write_http_json(
+                &mut stream,
+                423,
+                "Locked",
+                &serde_json::json!({ "ok": false, "error": "remote control paused by host" }),
+            )
+            .await;
+        }
+        let controller = parsed
+            .controller_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "远程控制端".to_string());
+        {
+            let mut guard = state.write().await;
+            guard.active_controlled_by = Some(controller);
+        }
+        return write_http_json(&mut stream, 200, "OK", &serde_json::json!({ "ok": true })).await;
+    }
+
+    if is_loopback && method == "POST" && path == "/internal/session-ended" {
+        let mut guard = state.write().await;
+        guard.active_controlled_by = None;
+        return write_http_json(&mut stream, 200, "OK", &serde_json::json!({ "ok": true })).await;
+    }
+
     if !is_authorized_secret(&state, secret_header.as_deref()).await {
         return write_http_json(
             &mut stream,
@@ -250,17 +355,7 @@ async fn handle_connection(
         };
 
         let display = probe_active_displays().ok();
-        let embedded_info = sunshine::probe_sunshine(EMBEDDED_SUNSHINE_HTTP_PORT).await.ok();
-        let external_info = if embedded_info.is_none() {
-            sunshine::probe_sunshine(EXTERNAL_SUNSHINE_HTTP_PORT).await.ok()
-        } else {
-            None
-        };
-        let (sunshine_http_port, active_info) = if embedded_info.is_some() {
-            (EMBEDDED_SUNSHINE_HTTP_PORT, embedded_info)
-        } else {
-            (EXTERNAL_SUNSHINE_HTTP_PORT, external_info)
-        };
+        let health = probe_capture_health().await;
         let should_virtual = prefer_virtual
             || display
                 .as_ref()
@@ -270,16 +365,9 @@ async fn handle_connection(
         let caps = HostCapabilities {
             allow_remote,
             hostname: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WINDOWS-PC".to_string()),
-            sunshine_online: active_info.is_some(),
-            sunshine_http_port,
-            sunshine_https_port: active_info
-                .as_ref()
-                .map(|s| s.https_port)
-                .unwrap_or(if sunshine_http_port == EMBEDDED_SUNSHINE_HTTP_PORT {
-                    EMBEDDED_SUNSHINE_HTTPS_PORT
-                } else {
-                    47984
-                }),
+            native_stream_online: health.online,
+            stream_port: stream_port(),
+            encoder_hint: health.encoder,
             recommended_app: if should_virtual {
                 "Desktop-Virtual".to_string()
             } else {
@@ -295,87 +383,6 @@ async fn handle_connection(
             &serde_json::to_value(caps).unwrap_or_default(),
         )
         .await;
-    }
-
-    if method == "POST" && path == "/host/pair-pin" {
-        let parsed: PairPinBody = match serde_json::from_slice(&body) {
-            Ok(p) => p,
-            Err(e) => {
-                return write_http_json(
-                    &mut stream,
-                    400,
-                    "Bad Request",
-                    &serde_json::json!({ "ok": false, "error": e.to_string() }),
-                )
-                .await;
-            }
-        };
-
-        let use_embedded = sunshine::probe_sunshine(EMBEDDED_SUNSHINE_HTTP_PORT).await.is_ok();
-        let (webui_port, auth_result) = if use_embedded {
-            (
-                EMBEDDED_SUNSHINE_WEBUI_PORT,
-                load_sunshine_auth(&default_embedded_sunshine_auth_path()),
-            )
-        } else {
-            (
-                EXTERNAL_SUNSHINE_WEBUI_PORT,
-                load_sunshine_auth(&default_sunshine_auth_path()),
-            )
-        };
-
-        let auth = match auth_result {
-            Ok(Some(a)) => a,
-            Ok(None) => {
-                return write_http_json(
-                    &mut stream,
-                    412,
-                    "Precondition Failed",
-                    &serde_json::json!({
-                        "ok": false,
-                        "error": if use_embedded {
-                            "Embedded Sunshine credentials are still initializing"
-                        } else {
-                            "Host has not configured local Sunshine/Apollo credentials in Settings"
-                        }
-                    }),
-                )
-                .await;
-            }
-            Err(e) => {
-                return write_http_json(
-                    &mut stream,
-                    500,
-                    "Internal Server Error",
-                    &serde_json::json!({ "ok": false, "error": e }),
-                )
-                .await;
-            }
-        };
-
-        let client_name = parsed
-            .client_name
-            .unwrap_or_else(|| "FreeDesk Client".to_string());
-        return match sunshine::submit_pin(webui_port, &auth, &parsed.pin, &client_name).await {
-            Ok(()) => {
-                let auth_clone = auth.clone();
-                let name_clone = client_name.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                    sunshine::grant_apollo_client_permissions(webui_port, &auth_clone, &name_clone).await;
-                });
-                write_http_json(&mut stream, 200, "OK", &serde_json::json!({ "ok": true })).await
-            }
-            Err(e) => {
-                write_http_json(
-                    &mut stream,
-                    502,
-                    "Bad Gateway",
-                    &serde_json::json!({ "ok": false, "error": e }),
-                )
-                .await
-            }
-        };
     }
 
     if method == "POST" && path == "/host/session-start" {
@@ -397,12 +404,7 @@ async fn handle_connection(
             let mut guard = state.write().await;
             guard.active_controlled_by = None;
         }
-        if let Ok(Some(auth)) = load_sunshine_auth(&default_embedded_sunshine_auth_path()) {
-            let _ = sunshine::close_active_app(EMBEDDED_SUNSHINE_WEBUI_PORT, &auth).await;
-        }
-        if let Ok(Some(auth)) = load_sunshine_auth(&default_sunshine_auth_path()) {
-            let _ = sunshine::close_active_app(EXTERNAL_SUNSHINE_WEBUI_PORT, &auth).await;
-        }
+        disconnect_capture_agent().await;
         return write_http_json(&mut stream, 200, "OK", &serde_json::json!({ "ok": true })).await;
     }
 

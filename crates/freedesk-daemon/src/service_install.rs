@@ -4,19 +4,26 @@ use std::thread;
 use std::time::Duration;
 
 use crate::host_gateway::gateway_port;
+use crate::native_stream::server::stream_port;
 use crate::runtime_paths::RuntimePaths;
 
 const SERVICE_NAME: &str = "FreeDeskService";
 const SERVICE_DISPLAY_NAME: &str = "FreeDesk Remote Service";
 const SERVICE_DESCRIPTION: &str =
-    "FreeDesk unattended remote control and virtual LAN service";
+    "FreeDesk unattended native remote control and virtual LAN service";
 
 const FIREWALL_GATEWAY_RULE: &str = "FreeDesk Host Gateway";
+const FIREWALL_STREAM_RULE: &str = "FreeDesk Native Stream";
 const FIREWALL_EASYTIER_RULE: &str = "FreeDesk EasyTier";
-const FIREWALL_MOONLIGHT_RULE: &str = "FreeDesk Moonlight";
-const FIREWALL_SUNSHINE_RULE: &str = "FreeDesk Embedded Streamer";
-const FIREWALL_SUNSHINE_TCP_RULE: &str = "FreeDesk Embedded Streamer TCP";
-const FIREWALL_SUNSHINE_UDP_RULE: &str = "FreeDesk Embedded Streamer UDP";
+const FIREWALL_DAEMON_RULE: &str = "FreeDesk Daemon";
+
+// Legacy rules cleaned up automatically on upgrade/uninstall
+const LEGACY_FIREWALL_RULES: &[&str] = &[
+    "FreeDesk Moonlight",
+    "FreeDesk Embedded Streamer",
+    "FreeDesk Embedded Streamer TCP",
+    "FreeDesk Embedded Streamer UDP",
+];
 
 fn run_cmd(program: &str, args: &[&str]) -> (bool, String) {
     match Command::new(program).args(args).output() {
@@ -40,10 +47,10 @@ pub fn build_service_bin_path(exe_path: &Path) -> String {
 }
 
 pub fn firewall_rules(
-    port: u16,
+    gw_port: u16,
+    ws_port: u16,
+    daemon_exe: Option<&Path>,
     easytier_exe: Option<&Path>,
-    moonlight_exe: Option<&Path>,
-    sunshine_exe: Option<&Path>,
 ) -> Vec<(String, Vec<String>)> {
     let mut rules = vec![
         (
@@ -57,38 +64,40 @@ pub fn firewall_rules(
                 "dir=in".into(),
                 "action=allow".into(),
                 "protocol=TCP".into(),
-                format!("localport={port}"),
+                format!("localport={gw_port}"),
             ],
         ),
         (
-            FIREWALL_SUNSHINE_TCP_RULE.to_string(),
+            FIREWALL_STREAM_RULE.to_string(),
             vec![
                 "advfirewall".into(),
                 "firewall".into(),
                 "add".into(),
                 "rule".into(),
-                format!("name={FIREWALL_SUNSHINE_TCP_RULE}"),
+                format!("name={FIREWALL_STREAM_RULE}"),
                 "dir=in".into(),
                 "action=allow".into(),
                 "protocol=TCP".into(),
-                "localport=48084,48089,48110".into(),
+                format!("localport={ws_port}"),
             ],
         ),
-        (
-            FIREWALL_SUNSHINE_UDP_RULE.to_string(),
+    ];
+
+    if let Some(d) = daemon_exe.filter(|p| p.exists()) {
+        rules.push((
+            FIREWALL_DAEMON_RULE.to_string(),
             vec![
                 "advfirewall".into(),
                 "firewall".into(),
                 "add".into(),
                 "rule".into(),
-                format!("name={FIREWALL_SUNSHINE_UDP_RULE}"),
+                format!("name={FIREWALL_DAEMON_RULE}"),
                 "dir=in".into(),
                 "action=allow".into(),
-                "protocol=UDP".into(),
-                "localport=48098-48100".into(),
+                format!("program={}", d.display()),
             ],
-        ),
-    ];
+        ));
+    }
 
     if let Some(et) = easytier_exe.filter(|p| p.exists()) {
         rules.push((
@@ -102,38 +111,6 @@ pub fn firewall_rules(
                 "dir=in".into(),
                 "action=allow".into(),
                 format!("program={}", et.display()),
-            ],
-        ));
-    }
-
-    if let Some(ml) = moonlight_exe.filter(|p| p.exists()) {
-        rules.push((
-            FIREWALL_MOONLIGHT_RULE.to_string(),
-            vec![
-                "advfirewall".into(),
-                "firewall".into(),
-                "add".into(),
-                "rule".into(),
-                format!("name={FIREWALL_MOONLIGHT_RULE}"),
-                "dir=in".into(),
-                "action=allow".into(),
-                format!("program={}", ml.display()),
-            ],
-        ));
-    }
-
-    if let Some(ss) = sunshine_exe.filter(|p| p.exists()) {
-        rules.push((
-            FIREWALL_SUNSHINE_RULE.to_string(),
-            vec![
-                "advfirewall".into(),
-                "firewall".into(),
-                "add".into(),
-                "rule".into(),
-                format!("name={FIREWALL_SUNSHINE_RULE}"),
-                "dir=in".into(),
-                "action=allow".into(),
-                format!("program={}", ss.display()),
             ],
         ));
     }
@@ -165,7 +142,6 @@ pub fn install_service() -> Result<(), String> {
     let bin_path = build_service_bin_path(&exe_path);
     let paths = RuntimePaths::discover();
 
-    // Stop previous service if already present
     let _ = run_cmd("sc.exe", &["stop", SERVICE_NAME]);
     wait_service_stopped(5);
 
@@ -219,23 +195,23 @@ pub fn install_service() -> Result<(), String> {
         ],
     );
 
-    // Refresh Windows Firewall rules idempotently
     for name in [
         FIREWALL_GATEWAY_RULE,
+        FIREWALL_STREAM_RULE,
+        FIREWALL_DAEMON_RULE,
         FIREWALL_EASYTIER_RULE,
-        FIREWALL_MOONLIGHT_RULE,
-        FIREWALL_SUNSHINE_RULE,
-        FIREWALL_SUNSHINE_TCP_RULE,
-        FIREWALL_SUNSHINE_UDP_RULE,
-    ] {
+    ]
+    .iter()
+    .chain(LEGACY_FIREWALL_RULES.iter())
+    {
         delete_firewall_rule(name);
     }
 
     for (name, args) in firewall_rules(
         gateway_port(),
+        stream_port(),
+        Some(&exe_path),
         Some(&paths.easytier_core),
-        Some(&paths.moonlight_exe),
-        Some(&paths.sunshine_exe),
     ) {
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let (fw_ok, fw_out) = run_cmd("netsh", &arg_refs);
@@ -261,12 +237,13 @@ pub fn uninstall_service() -> Result<(), String> {
 
     for name in [
         FIREWALL_GATEWAY_RULE,
+        FIREWALL_STREAM_RULE,
+        FIREWALL_DAEMON_RULE,
         FIREWALL_EASYTIER_RULE,
-        FIREWALL_MOONLIGHT_RULE,
-        FIREWALL_SUNSHINE_RULE,
-        FIREWALL_SUNSHINE_TCP_RULE,
-        FIREWALL_SUNSHINE_UDP_RULE,
-    ] {
+    ]
+    .iter()
+    .chain(LEGACY_FIREWALL_RULES.iter())
+    {
         delete_firewall_rule(name);
     }
 
@@ -288,10 +265,12 @@ mod tests {
     }
 
     #[test]
-    fn builds_gateway_firewall_rule_without_existing_sidecars() {
-        let rules = firewall_rules(48190, None, None, None);
-        assert_eq!(rules.len(), 3);
+    fn builds_gateway_and_stream_firewall_rules() {
+        let rules = firewall_rules(48190, 48191, None, None);
+        assert_eq!(rules.len(), 2);
         assert_eq!(rules[0].0, FIREWALL_GATEWAY_RULE);
         assert!(rules[0].1.contains(&"localport=48190".to_string()));
+        assert_eq!(rules[1].0, FIREWALL_STREAM_RULE);
+        assert!(rules[1].1.contains(&"localport=48191".to_string()));
     }
 }

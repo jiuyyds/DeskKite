@@ -14,12 +14,7 @@ export function OverlayToolbar() {
 
   async function handleQualityChange(mode: QualityMode) {
     setQuality(mode);
-    try {
-      const tier = await api.switchStreamQuality(mode);
-      setTierLabel(`${tier.fps}fps`);
-    } catch {
-      // Ignore if previewing toolbar without active stream
-    }
+    setTierLabel(mode === "auto" ? t("adaptiveLabel") : mode.toUpperCase());
   }
 
   async function handleDisconnect() {

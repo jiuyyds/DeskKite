@@ -1,14 +1,13 @@
-mod controller;
+mod capture_agent_supervisor;
 mod credentials;
 mod display;
 mod easytier;
-mod embedded_sunshine;
 mod host_gateway;
 mod ipc_server;
+mod native_stream;
 mod power;
 mod runtime_paths;
 mod service_install;
-mod sunshine;
 
 use std::ffi::OsString;
 use std::sync::Arc;
@@ -23,15 +22,15 @@ use windows_service::service::{
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 use windows_service::{define_windows_service, service_dispatcher};
 
-use crate::controller::StreamManager;
+use crate::capture_agent_supervisor::CaptureAgentSupervisor;
 use crate::credentials::{default_session_path, load_session, save_session};
 use crate::display::probe_active_displays;
 use crate::easytier::EasyTierManager;
-use crate::embedded_sunshine::EmbeddedSunshineManager;
-use crate::host_gateway::run_host_gateway;
+use crate::host_gateway::{disconnect_capture_agent, run_host_gateway};
 use crate::ipc_server::{
     run_named_pipe_server, start_account_mesh_if_possible, DaemonContext, DaemonState,
 };
+use crate::native_stream::server::run_capture_agent;
 use crate::power::set_keep_awake;
 use crate::runtime_paths::RuntimePaths;
 
@@ -91,6 +90,18 @@ fn main() {
         )
         .init();
 
+    if args.iter().any(|a| a == "--capture-agent") {
+        info!("Starting FreeDesk native capture agent...");
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        rt.block_on(async {
+            if let Err(e) = run_capture_agent().await {
+                error!("Capture agent stopped with error: {e}");
+                std::process::exit(1);
+            }
+        });
+        return;
+    }
+
     if args.iter().any(|a| a == "--console") {
         info!("Starting FreeDesk Daemon in console mode...");
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
@@ -105,7 +116,7 @@ fn main() {
 
     if let Err(e) = service_dispatcher::start(SERVICE_NAME, ffi_service_main) {
         eprintln!(
-            "Failed to start Windows service dispatcher ({e}). Run with --console or --check-display for interactive mode."
+            "Failed to start Windows service dispatcher ({e}). Run with --console, --capture-agent, or --check-display."
         );
         std::process::exit(1);
     }
@@ -208,23 +219,26 @@ async fn run_daemon_loop(
         paths.easytier_core.clone(),
         paths.easytier_cli.clone(),
     )));
-    let embedded_sunshine = Arc::new(Mutex::new(EmbeddedSunshineManager::new(
-        paths.sunshine_exe.clone(),
-        is_service_mode,
-    )));
-    let stream = Arc::new(Mutex::new(StreamManager::new(paths.moonlight_exe.clone())));
 
-    {
-        let mut emb = embedded_sunshine.lock().await;
-        if let Err(e) = emb.ensure_running().await {
-            warn!("Embedded Sunshine startup deferred/failed: {e}");
+    let capture_supervisor = Arc::new(Mutex::new(CaptureAgentSupervisor::new()));
+    let mut in_process_capture: Option<tokio::task::JoinHandle<()>> = None;
+
+    if is_service_mode {
+        let mut sup = capture_supervisor.lock().await;
+        if let Err(e) = sup.ensure_running() {
+            warn!("Capture agent startup deferred/failed: {e}");
         }
+    } else {
+        in_process_capture = Some(tokio::spawn(async {
+            if let Err(e) = run_capture_agent().await {
+                error!("In-process capture agent exited: {e}");
+            }
+        }));
     }
 
     let ctx = DaemonContext {
         state: Arc::clone(&state),
         easy: Arc::clone(&easy),
-        stream: Arc::clone(&stream),
         paths,
         is_service_mode,
     };
@@ -245,17 +259,17 @@ async fn run_daemon_loop(
         }
     });
 
-    // Periodic EasyTier peer telemetry + embedded Sunshine watchdog + adaptive quality loop
+    // Periodic EasyTier peer telemetry + capture agent session watchdog
     let mesh_ctx = ctx.clone();
-    let mesh_emb = Arc::clone(&embedded_sunshine);
+    let mesh_sup = Arc::clone(&capture_supervisor);
     let mesh_handle = tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(3));
         loop {
             interval.tick().await;
-            {
-                let mut emb = mesh_emb.lock().await;
-                if let Err(e) = emb.ensure_running().await {
-                    warn!("Embedded Sunshine watchdog check failed: {e}");
+            if is_service_mode {
+                let mut sup = mesh_sup.lock().await;
+                if let Err(e) = sup.ensure_running() {
+                    warn!("Capture agent watchdog failed: {e}");
                 }
             }
 
@@ -294,9 +308,6 @@ async fn run_daemon_loop(
                 if let Some((api, Some(token), Some(dev_id), Some(new_ip))) = changed_vip {
                     let _ = api.heartbeat(&token, &dev_id, Some(&new_ip)).await;
                 }
-
-                let mut st = mesh_ctx.stream.lock().await;
-                st.tick_adaptive(&peers).await;
             }
         }
     });
@@ -337,13 +348,13 @@ async fn run_daemon_loop(
     gw_handle.abort();
     mesh_handle.abort();
     hb_handle.abort();
-    {
-        let mut st = stream.lock().await;
-        st.disconnect().await;
+    if let Some(h) = in_process_capture {
+        h.abort();
     }
+    disconnect_capture_agent().await;
     {
-        let mut emb = embedded_sunshine.lock().await;
-        emb.stop().await;
+        let mut sup = capture_supervisor.lock().await;
+        sup.stop();
     }
     {
         let mut ez = easy.lock().await;

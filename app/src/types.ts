@@ -154,10 +154,8 @@ export interface QualityTier {
 
 export interface RuntimeStatus {
   easytier_ready: boolean;
-  moonlight_ready: boolean;
-  sunshine_online: boolean;
-  sunshine_hostname: string | null;
-  sunshine_credentials_saved: boolean;
+  capture_ready: boolean;
+  encoder_name: string | null;
   is_elevated_or_service: boolean;
   active_stream_target: string | null;
   active_quality_tier: QualityTier | null;
@@ -168,6 +166,8 @@ export interface RuntimeStatus {
 
 export interface StreamConnectResult {
   target_ip: string;
+  stream_port: number;
+  mesh_secret: string;
   target_name: string;
   app_name: string;
   tier: QualityTier;

@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { LogOut } from "lucide-react";
 import { SUPPORTED_LOCALES, useI18n, type LocaleCode } from "../i18n";
 import { api } from "../tauriApi";
@@ -18,9 +17,6 @@ export function SettingsView({
   onLogout,
 }: SettingsViewProps) {
   const { locale, setLocale, t } = useI18n();
-  const [sunshineUser, setSunshineUser] = useState("");
-  const [sunshinePass, setSunshinePass] = useState("");
-  const [sunshineMsg, setSunshineMsg] = useState<string | null>(null);
 
   async function toggleKeepAwake(enabled: boolean) {
     onStatusChange({ ...status, keep_awake: enabled });
@@ -30,18 +26,6 @@ export function SettingsView({
   async function toggleVirtualDisplay(prefer: boolean) {
     onStatusChange({ ...status, prefer_virtual_display: prefer });
     await api.setPreferVirtualDisplay(prefer);
-  }
-
-  async function handleSaveSunshineAuth(e: React.FormEvent) {
-    e.preventDefault();
-    setSunshineMsg(null);
-    try {
-      await api.configureSunshineAuth(sunshineUser, sunshinePass);
-      setSunshinePass("");
-      setSunshineMsg(t("savedEncrypted"));
-    } catch (err) {
-      setSunshineMsg(`${t("saveFailed")}${String(err)}`);
-    }
   }
 
   return (
@@ -121,31 +105,6 @@ export function SettingsView({
           </div>
           <span className="pill-static">{t("audioBadge")}</span>
         </div>
-      </section>
-
-      <section className="settings-group">
-        <h3>{t("sectionAdvanced")}</h3>
-        <p className="muted small">{t("advancedDesc")}</p>
-        <form onSubmit={handleSaveSunshineAuth} className="sunshine-auth-form">
-          <input
-            type="text"
-            placeholder={t("webUiUser")}
-            value={sunshineUser}
-            onChange={(e) => setSunshineUser(e.target.value)}
-            required
-          />
-          <input
-            type="password"
-            placeholder={t("webUiPass")}
-            value={sunshinePass}
-            onChange={(e) => setSunshinePass(e.target.value)}
-            required
-          />
-          <button type="submit" className="btn-secondary">
-            {t("saveEncrypted")}
-          </button>
-        </form>
-        {sunshineMsg && <div className="alert info">{sunshineMsg}</div>}
       </section>
 
       <section className="settings-group">

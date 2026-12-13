@@ -17,18 +17,14 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 
-use crate::controller::StreamManager;
 use crate::credentials::{
-    clear_session, default_embedded_sunshine_auth_path, default_session_path,
-    default_sunshine_auth_path, load_sunshine_auth, save_session, save_sunshine_auth,
-    StoredSession, SunshineAuth,
+    clear_session, default_session_path, save_session, StoredSession,
 };
 use crate::display::probe_active_displays;
 use crate::easytier::{derive_deterministic_ipv4, EasyTierManager};
-use crate::embedded_sunshine::EMBEDDED_SUNSHINE_HTTP_PORT;
+use crate::host_gateway::{disconnect_capture_agent, probe_capture_health};
 use crate::power::set_keep_awake;
 use crate::runtime_paths::RuntimePaths;
-use crate::sunshine::{self, EXTERNAL_SUNSHINE_HTTP_PORT};
 
 const DEFAULT_PUBLIC_NODES: &[&str] = &[
     "tcp://183.230.36.171:11010",
@@ -88,7 +84,6 @@ impl DaemonState {
 pub struct DaemonContext {
     pub state: Arc<RwLock<DaemonState>>,
     pub easy: Arc<Mutex<EasyTierManager>>,
-    pub stream: Arc<Mutex<StreamManager>>,
     pub paths: RuntimePaths,
     pub is_service_mode: bool,
 }
@@ -323,53 +318,18 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             },
         },
         IpcRequest::GetRuntimeStatus => {
-            let embedded_info = sunshine::probe_sunshine(EMBEDDED_SUNSHINE_HTTP_PORT)
-                .await
-                .ok();
-            let sunshine_info = if embedded_info.is_some() {
-                embedded_info
-            } else {
-                sunshine::probe_sunshine(EXTERNAL_SUNSHINE_HTTP_PORT)
-                    .await
-                    .ok()
-            };
-            let embedded_creds_saved =
-                load_sunshine_auth(&default_embedded_sunshine_auth_path())
-                    .ok()
-                    .flatten()
-                    .is_some();
-            let external_creds_saved = load_sunshine_auth(&default_sunshine_auth_path())
-                .ok()
-                .flatten()
-                .is_some();
-            let sunshine_credentials_saved = embedded_creds_saved || external_creds_saved;
-
-            let (active_stream_target, active_quality_tier, last_probe_mbps, last_probe_rtt_ms) = {
-                let st = ctx.stream.lock().await;
-                match &st.active {
-                    Some(a) => (
-                        Some(a.target_name.clone()),
-                        Some(a.current_tier.clone()),
-                        Some(a.last_probe_mbps),
-                        Some(a.last_probe_rtt_ms),
-                    ),
-                    None => (None, None, None, None),
-                }
-            };
-
+            let health = probe_capture_health().await;
             let easytier_error = { ctx.state.read().await.easytier_error.clone() };
             IpcResponse::RuntimeStatus {
                 runtime: RuntimeStatus {
                     easytier_ready: ctx.paths.easytier_ready(),
-                    moonlight_ready: ctx.paths.moonlight_ready(),
-                    sunshine_online: sunshine_info.is_some(),
-                    sunshine_hostname: sunshine_info.map(|s| s.hostname),
-                    sunshine_credentials_saved,
+                    capture_ready: health.online,
+                    encoder_name: health.encoder,
                     is_elevated_or_service: ctx.is_service_mode,
-                    active_stream_target,
-                    active_quality_tier,
-                    last_probe_mbps,
-                    last_probe_rtt_ms,
+                    active_stream_target: None,
+                    active_quality_tier: None,
+                    last_probe_mbps: None,
+                    last_probe_rtt_ms: None,
                     easytier_error,
                 },
             }
@@ -381,27 +341,6 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
                 .clone()
                 .or_else(|| guard.session.as_ref().map(|s| s.mesh.network_secret.clone()));
             IpcResponse::MeshSecret { secret }
-        }
-        IpcRequest::ConfigureSunshineAuth { username, password } => {
-            if username.trim().is_empty() || password.is_empty() {
-                return IpcResponse::Error {
-                    code: "INVALID_INPUT".to_string(),
-                    message: "Sunshine/Apollo 用户名和密码不能为空".to_string(),
-                };
-            }
-            match save_sunshine_auth(
-                &default_sunshine_auth_path(),
-                &SunshineAuth {
-                    username: username.trim().to_string(),
-                    password,
-                },
-            ) {
-                Ok(()) => IpcResponse::Ok,
-                Err(message) => IpcResponse::Error {
-                    code: "SAVE_FAILED".to_string(),
-                    message,
-                },
-            }
         }
         IpcRequest::StartMesh {
             network_name,
@@ -463,41 +402,10 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             start_account_mesh_if_possible(ctx).await;
             IpcResponse::Ok
         }
-        IpcRequest::StartRemoteControl {
-            target_ip,
-            target_name,
-            mesh_secret,
-            quality_mode,
-            force_virtual_display,
-        } => {
-            let peers = { ctx.state.read().await.mesh_peers.clone() };
-            let mut stream = ctx.stream.lock().await;
-            match stream
-                .connect(
-                    target_ip,
-                    target_name,
-                    mesh_secret,
-                    quality_mode,
-                    force_virtual_display,
-                    &peers,
-                )
-                .await
-            {
-                Ok(result) => IpcResponse::StreamConnected { result },
-                Err(message) => IpcResponse::Error {
-                    code: "STREAM_CONNECT_FAILED".to_string(),
-                    message,
-                },
-            }
-        }
-        IpcRequest::SwitchStreamQuality { quality_mode } => {
-            let mut stream = ctx.stream.lock().await;
-            match stream.switch_quality(quality_mode).await {
-                Ok(tier) => IpcResponse::QualityRecommendation { tier },
-                Err(message) => IpcResponse::Error {
-                    code: "SWITCH_QUALITY_FAILED".to_string(),
-                    message,
-                },
+        IpcRequest::StartRemoteControl { .. } | IpcRequest::SwitchStreamQuality { .. } => {
+            IpcResponse::Error {
+                code: "CLIENT_MANAGED".to_string(),
+                message: "原生远程桌面流由桌面客户端发起并调节".to_string(),
             }
         }
         IpcRequest::SendEmailOtp { email } => {
@@ -575,10 +483,7 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             }
         }
         IpcRequest::Logout => {
-            {
-                let mut stream = ctx.stream.lock().await;
-                stream.disconnect().await;
-            }
+            disconnect_capture_agent().await;
             {
                 let mut easy = ctx.easy.lock().await;
                 easy.stop().await;
@@ -746,10 +651,7 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             }
         }
         IpcRequest::DisconnectSession => {
-            {
-                let mut stream = ctx.stream.lock().await;
-                stream.disconnect().await;
-            }
+            disconnect_capture_agent().await;
             let mut guard = ctx.state.write().await;
             guard.active_controlled_by = None;
             IpcResponse::Ok

@@ -4,6 +4,7 @@ import { ControlledNotice } from "./components/ControlledNotice";
 import { DashboardView } from "./components/DashboardView";
 import { LoginView } from "./components/LoginView";
 import { OverlayToolbar } from "./components/OverlayToolbar";
+import { RemoteViewer } from "./components/RemoteViewer";
 import { SettingsView } from "./components/SettingsView";
 import { TempPairingView } from "./components/TempPairingView";
 import { useI18n } from "./i18n";
@@ -12,6 +13,9 @@ import type { AppBootstrapState, DaemonStatus, DeviceRecord } from "./types";
 
 export function App() {
   const hash = window.location.hash;
+  if (hash.startsWith("#viewer")) {
+    return <RemoteViewer />;
+  }
   if (hash.startsWith("#toolbar")) {
     return <OverlayToolbar />;
   }

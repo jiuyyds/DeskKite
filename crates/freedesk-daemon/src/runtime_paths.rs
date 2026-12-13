@@ -4,8 +4,6 @@ use std::path::PathBuf;
 pub struct RuntimePaths {
     pub easytier_core: PathBuf,
     pub easytier_cli: PathBuf,
-    pub moonlight_exe: PathBuf,
-    pub sunshine_exe: PathBuf,
 }
 
 impl RuntimePaths {
@@ -14,17 +12,11 @@ impl RuntimePaths {
         Self {
             easytier_core: root.join("easytier").join("easytier-core.exe"),
             easytier_cli: root.join("easytier").join("easytier-cli.exe"),
-            moonlight_exe: root.join("moonlight").join("Moonlight.exe"),
-            sunshine_exe: root.join("sunshine").join("sunshine.exe"),
         }
     }
 
     pub fn easytier_ready(&self) -> bool {
         self.easytier_core.exists() && self.easytier_cli.exists()
-    }
-
-    pub fn moonlight_ready(&self) -> bool {
-        self.moonlight_exe.exists()
     }
 }
 
@@ -42,10 +34,9 @@ fn discover_runtime_root() -> PathBuf {
             if next_to_exe.exists() {
                 return next_to_exe;
             }
-            // In cargo target/debug, climb up to repo root
             for ancestor in dir.ancestors() {
                 let candidate = ancestor.join("runtime");
-                if candidate.join("easytier").exists() || candidate.join("moonlight").exists() {
+                if candidate.join("easytier").exists() {
                     return candidate;
                 }
             }

@@ -2,9 +2,7 @@ mod pipe_client;
 mod stream_client;
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use freedesk_core::adaptive::QualityTier;
 use freedesk_core::api::{
     ApiClient, AuthSessionResponse, DeviceRecord, PatchDeviceRequest, RegisterDeviceRequest,
     TempPairingCreateResponse, TempPairingDestroyResponse, TempPairingJoinResponse,
@@ -15,11 +13,10 @@ use freedesk_core::ipc::{
 };
 use freedesk_core::DEFAULT_API_BASE_URL;
 use serde::Serialize;
-use stream_client::DesktopStreamManager;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AppBootstrapState {
@@ -62,7 +59,6 @@ pub struct AppState {
     api: ApiClient,
     fallback: Arc<RwLock<Option<FallbackSession>>>,
     active_pairing: Arc<RwLock<Option<ActiveTempPairing>>>,
-    stream: Arc<Mutex<DesktopStreamManager>>,
 }
 
 impl AppState {
@@ -73,7 +69,6 @@ impl AppState {
             api: ApiClient::new(base),
             fallback: Arc::new(RwLock::new(None)),
             active_pairing: Arc::new(RwLock::new(None)),
-            stream: Arc::new(Mutex::new(DesktopStreamManager::new())),
         }
     }
 
@@ -513,47 +508,22 @@ async fn get_display_status() -> Result<DisplayReport, String> {
 }
 
 #[tauri::command]
-async fn get_runtime_status(state: State<'_, AppState>) -> Result<RuntimeStatus, String> {
-    let mut runtime = match pipe_client::send_request(&IpcRequest::GetRuntimeStatus).await {
-        Ok(IpcResponse::RuntimeStatus { runtime }) => runtime,
-        Ok(IpcResponse::Error { message, .. }) => return Err(message),
-        Err(_) => RuntimeStatus {
+async fn get_runtime_status() -> Result<RuntimeStatus, String> {
+    match pipe_client::send_request(&IpcRequest::GetRuntimeStatus).await {
+        Ok(IpcResponse::RuntimeStatus { runtime }) => Ok(runtime),
+        Ok(IpcResponse::Error { message, .. }) => Err(message),
+        Err(_) => Ok(RuntimeStatus {
             easytier_ready: false,
-            moonlight_ready: false,
-            sunshine_online: false,
-            sunshine_hostname: None,
-            sunshine_credentials_saved: false,
+            capture_ready: false,
+            encoder_name: None,
             is_elevated_or_service: false,
             active_stream_target: None,
             active_quality_tier: None,
             last_probe_mbps: None,
             last_probe_rtt_ms: None,
             easytier_error: Some("本地守护服务未启动".to_string()),
-        },
-        _ => return Err("Unexpected runtime status response".to_string()),
-    };
-
-    let (ml_ready, active_target, active_tier, probe_mbps, probe_rtt) = {
-        let st = state.stream.lock().await;
-        st.runtime_overlay()
-    };
-    runtime.moonlight_ready = runtime.moonlight_ready || ml_ready;
-    if active_target.is_some() {
-        runtime.active_stream_target = active_target;
-        runtime.active_quality_tier = active_tier;
-        runtime.last_probe_mbps = probe_mbps;
-        runtime.last_probe_rtt_ms = probe_rtt;
-    }
-
-    Ok(runtime)
-}
-
-#[tauri::command]
-async fn configure_sunshine_auth(username: String, password: String) -> Result<(), String> {
-    match pipe_client::send_request(&IpcRequest::ConfigureSunshineAuth { username, password }).await? {
-        IpcResponse::Ok => Ok(()),
-        IpcResponse::Error { message, .. } => Err(message),
-        _ => Err("Unexpected response".to_string()),
+        }),
+        _ => Err("Unexpected runtime status response".to_string()),
     }
 }
 
@@ -604,36 +574,64 @@ async fn start_remote_control(
         _ => Vec::new(),
     };
 
-    let host_label = local_hostname();
-    let mut stream = state.stream.lock().await;
-    stream
-        .connect(
-            target_ip,
-            target_name,
-            secret,
-            quality_mode,
-            force_virtual_display,
-            &host_label,
-            &peers,
-        )
-        .await
+    stream_client::prepare_native_stream(
+        target_ip,
+        target_name,
+        secret,
+        quality_mode,
+        force_virtual_display,
+        &peers,
+    )
+    .await
 }
 
 #[tauri::command]
-async fn switch_stream_quality(
+async fn open_remote_viewer(
+    app: AppHandle,
+    target_ip: String,
+    stream_port: u16,
+    mesh_secret: String,
+    target_name: String,
+    width: u32,
+    height: u32,
+    fps: u32,
+    bitrate_kbps: u32,
     quality_mode: String,
-    state: State<'_, AppState>,
-) -> Result<QualityTier, String> {
-    let mut stream = state.stream.lock().await;
-    stream.switch_quality(quality_mode).await
+    measured_mbps: f64,
+    measured_rtt_ms: f64,
+) -> Result<(), String> {
+    if let Some(prev) = app.get_webview_window("viewer") {
+        let _ = prev.close();
+    }
+    let controller = local_hostname();
+    let url = format!(
+        "index.html#viewer?ip={}&port={}&secret={}&target={}&controller={}&width={}&height={}&fps={}&bitrate={}&mode={}&mbps={}&rtt={}",
+        url_encode_component(&target_ip),
+        stream_port,
+        url_encode_component(&mesh_secret),
+        url_encode_component(&target_name),
+        url_encode_component(&controller),
+        width,
+        height,
+        fps,
+        bitrate_kbps,
+        url_encode_component(&quality_mode),
+        measured_mbps,
+        measured_rtt_ms,
+    );
+    WebviewWindowBuilder::new(&app, "viewer", WebviewUrl::App(url.into()))
+        .title(format!("FreeDesk — {target_name}"))
+        .inner_size(1280.0, 760.0)
+        .min_inner_size(800.0, 520.0)
+        .resizable(true)
+        .center()
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
 async fn disconnect_session(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    {
-        let mut stream = state.stream.lock().await;
-        stream.disconnect().await;
-    }
     let _ = pipe_client::send_request(&IpcRequest::DisconnectSession).await;
     let active = {
         let mut guard = state.active_pairing.write().await;
@@ -645,6 +643,12 @@ async fn disconnect_session(app: AppHandle, state: State<'_, AppState>) -> Resul
             .api
             .destroy_temp_pairing(&p.code, &p.session_token)
             .await;
+    }
+    if let Some(w) = app.get_webview_window("viewer") {
+        let _ = w.close();
+    }
+    if let Some(w) = app.get_webview_window("viewer") {
+        let _ = w.close();
     }
     if let Some(w) = app.get_webview_window("toolbar") {
         let _ = w.close();
@@ -756,10 +760,6 @@ async fn get_temp_pairing_status(
         if guard.as_ref().is_some_and(|p| p.code == resp.code) {
             *guard = None;
             drop(guard);
-            {
-                let mut stream = state.stream.lock().await;
-                stream.disconnect().await;
-            }
             let _ = pipe_client::send_request(&IpcRequest::DisconnectSession).await;
             let _ = pipe_client::send_request(&IpcRequest::StopMesh).await;
         }
@@ -782,10 +782,6 @@ async fn destroy_temp_pairing(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<TempPairingDestroyResponse, String> {
-    {
-        let mut stream = state.stream.lock().await;
-        stream.disconnect().await;
-    }
     let _ = pipe_client::send_request(&IpcRequest::DisconnectSession).await;
     let _ = pipe_client::send_request(&IpcRequest::StopMesh).await;
     let resp = state
@@ -798,6 +794,9 @@ async fn destroy_temp_pairing(
         if guard.as_ref().is_some_and(|p| p.code == code) {
             *guard = None;
         }
+    }
+    if let Some(w) = app.get_webview_window("viewer") {
+        let _ = w.close();
     }
     if let Some(w) = app.get_webview_window("toolbar") {
         let _ = w.close();
@@ -926,36 +925,6 @@ pub fn run() {
                 tray_builder = tray_builder.icon(icon);
             }
             let _tray = tray_builder.build(app)?;
-
-            let stream = Arc::clone(&app.state::<AppState>().stream);
-            let app_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                let mut interval = tokio::time::interval(Duration::from_secs(3));
-                loop {
-                    interval.tick().await;
-                    let has_active = {
-                        let st = stream.lock().await;
-                        st.has_active()
-                    };
-                    if !has_active {
-                        continue;
-                    }
-                    let peers = match pipe_client::send_request(&IpcRequest::GetStatus).await {
-                        Ok(IpcResponse::Status { status }) => status.mesh_peers,
-                        _ => Vec::new(),
-                    };
-                    let closed_by_user = {
-                        let mut st = stream.lock().await;
-                        st.tick_adaptive(&peers).await
-                    };
-                    if closed_by_user {
-                        if let Some(w) = app_handle.get_webview_window("toolbar") {
-                            let _ = w.close();
-                        }
-                    }
-                }
-            });
-
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -981,9 +950,8 @@ pub fn run() {
             set_prefer_virtual_display,
             get_display_status,
             get_runtime_status,
-            configure_sunshine_auth,
             start_remote_control,
-            switch_stream_quality,
+            open_remote_viewer,
             disconnect_session,
             create_temp_pairing,
             join_temp_pairing,
