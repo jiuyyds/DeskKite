@@ -60,6 +60,7 @@ export const api = {
   openControlledNotice: (controllerName: string) =>
     invoke<void>("open_controlled_notice", { controllerName }),
   closeCurrentWindow: () => invoke<void>("close_current_window"),
+  getInstallLanguage: () => invoke<string | null>("get_install_language"),
   createTempPairing: (hostName: string, preferVirtualDisplay: boolean) =>
     invoke<TempPairingCreateResponse>("create_temp_pairing", {
       hostName,

@@ -1,8 +1,15 @@
 :root {
   color-scheme: light;
-  font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  font-family: "MiSans VF", "MiSans", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
   background: #f4f6fa;
   color: #0f172a;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
 }
 
 * {
@@ -61,6 +68,18 @@ body,
   align-items: center;
   gap: 12px;
   margin-bottom: 20px;
+}
+
+.lang-select {
+  margin-left: auto;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
 }
 
 .brand-header h1 {

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { KeyRound, Link2, Mail, Monitor, ShieldCheck } from "lucide-react";
+import { SUPPORTED_LOCALES, useI18n, type LocaleCode } from "../i18n";
 import { api } from "../tauriApi";
 import type { DaemonStatus } from "../types";
 
@@ -18,6 +19,7 @@ export function LoginView({
   onSuccess,
   onEnterGuestPairing,
 }: LoginViewProps) {
+  const { locale, setLocale, t } = useI18n();
   const [tab, setTab] = useState<"otp" | "password">("otp");
   const [passwordMode, setPasswordMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
@@ -58,7 +60,7 @@ export function LoginView({
     setError(null);
     setInfo(null);
     if (!email.trim()) {
-      setError("请先输入邮箱地址");
+      setError(t("enterEmailFirst"));
       return;
     }
     setBusy(true);
@@ -66,9 +68,9 @@ export function LoginView({
       const res = await api.sendEmailOtp(email.trim());
       setCooldownUntil(Date.now() + (res.retry_after || 60) * 1000);
       if (res.dev_code) {
-        setInfo(`开发模式验证码：${res.dev_code}（10 分钟内有效）`);
+        setInfo(t("otpDev", { code: res.dev_code }));
       } else {
-        setInfo("6 位验证码已发送至你的邮箱，10 分钟内有效");
+        setInfo(t("otpSent"));
       }
     } catch (e) {
       const msg = String(e);
@@ -76,7 +78,7 @@ export function LoginView({
       if (waitMatch) {
         const sec = Math.max(1, Number.parseInt(waitMatch[1], 10));
         setCooldownUntil(Date.now() + sec * 1000);
-        setError(`发送过于频繁，请 ${sec} 秒后再试`);
+        setError(t("rateLimitedWait", { s: sec }));
       } else {
         setError(msg);
       }
@@ -117,8 +119,20 @@ export function LoginView({
           </div>
           <div>
             <h1>FreeDesk</h1>
-            <p className="muted">免费开源 · 高清低延迟 · 双向远程桌面</p>
+            <p className="muted">{t("tagline")}</p>
           </div>
+          <select
+            className="lang-select"
+            aria-label="Language"
+            value={locale}
+            onChange={(e) => setLocale(e.target.value as LocaleCode)}
+          >
+            {SUPPORTED_LOCALES.map((item) => (
+              <option key={item.code} value={item.code}>
+                {item.label}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className="pill-tabs">
@@ -131,7 +145,7 @@ export function LoginView({
             }}
           >
             <Mail size={15} />
-            邮箱验证码登录
+            {t("tabOtp")}
           </button>
           <button
             type="button"
@@ -142,16 +156,16 @@ export function LoginView({
             }}
           >
             <KeyRound size={15} />
-            密码登录 / 注册
+            {t("tabPassword")}
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="login-form">
           <label className="field">
-            <span>邮箱账号</span>
+            <span>{t("emailLabel")}</span>
             <input
               type="email"
-              placeholder="例如 name@qq.com"
+              placeholder={t("emailPlaceholder")}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
@@ -160,13 +174,13 @@ export function LoginView({
 
           {tab === "otp" ? (
             <label className="field">
-              <span>6 位邮箱验证码</span>
+              <span>{t("otpLabel")}</span>
               <div className="otp-row">
                 <input
                   type="text"
                   inputMode="numeric"
                   maxLength={6}
-                  placeholder="输入 6 位数字验证码"
+                  placeholder={t("otpPlaceholder")}
                   value={code}
                   onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
                   required
@@ -177,7 +191,7 @@ export function LoginView({
                   disabled={busy || cooldown > 0}
                   onClick={handleSendOtp}
                 >
-                  {cooldown > 0 ? `${cooldown}s 后重发` : "发送验证码"}
+                  {cooldown > 0 ? t("resendIn", { s: cooldown }) : t("sendOtp")}
                 </button>
               </div>
             </label>
@@ -189,7 +203,7 @@ export function LoginView({
                   className={`link-btn ${passwordMode === "login" ? "active" : ""}`}
                   onClick={() => setPasswordMode("login")}
                 >
-                  已有账号登录
+                  {t("pwdLogin")}
                 </button>
                 <span className="muted">·</span>
                 <button
@@ -197,14 +211,14 @@ export function LoginView({
                   className={`link-btn ${passwordMode === "register" ? "active" : ""}`}
                   onClick={() => setPasswordMode("register")}
                 >
-                  注册新账号
+                  {t("pwdRegister")}
                 </button>
               </div>
               <label className="field">
-                <span>密码（至少 8 位）</span>
+                <span>{t("pwdLabel")}</span>
                 <input
                   type="password"
-                  placeholder="输入密码"
+                  placeholder={t("pwdPlaceholder")}
                   minLength={8}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -215,10 +229,10 @@ export function LoginView({
           )}
 
           <label className="field">
-            <span>本机设备名称（方便家人识别）</span>
+            <span>{t("deviceNameLabel")}</span>
             <input
               type="text"
-              placeholder="例如 书房台式机"
+              placeholder={t("deviceNamePlaceholder")}
               value={deviceName}
               onChange={(e) => setDeviceName(e.target.value)}
             />
@@ -230,7 +244,7 @@ export function LoginView({
               checked={rememberAutoOnline}
               onChange={(e) => setRememberAutoOnline(e.target.checked)}
             />
-            <span>记住账号并开机自动上线（系统服务模式支持锁屏控制）</span>
+            <span>{t("rememberAutoOnline")}</span>
           </label>
 
           {error && <div className="alert error">{error}</div>}
@@ -238,12 +252,12 @@ export function LoginView({
 
           <button type="submit" className="btn-primary full-width" disabled={busy}>
             {busy
-              ? "正在连接..."
+              ? t("connecting")
               : tab === "otp"
-                ? "验证并登录（未注册将自动创建账号）"
+                ? t("verifyAndLogin")
                 : passwordMode === "login"
-                  ? "登录并上线"
-                  : "注册并上线"}
+                  ? t("loginAndOnline")
+                  : t("registerAndOnline")}
           </button>
         </form>
 
@@ -254,18 +268,19 @@ export function LoginView({
             onClick={onEnterGuestPairing}
           >
             <Link2 size={15} />
-            无登录临时远控（6 位单次配对码）
+            {t("guestPairingBtn")}
           </button>
         </div>
 
         <div className="login-footer">
           <span className="inline-badge">
             <ShieldCheck size={14} />
-            云端控制面：{apiBaseUrl}
+            {t("cloudControlPlane")}
+            {apiBaseUrl}
           </span>
           <span className={`dot-label ${daemonConnected ? "online" : "warn"}`}>
             <i className="dot" />
-            {daemonConnected ? "本地守护服务已连接" : "守护服务未启动（直连云端预览模式）"}
+            {daemonConnected ? t("daemonConnected") : t("daemonDisconnected")}
           </span>
         </div>
       </div>

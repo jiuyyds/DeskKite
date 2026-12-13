@@ -10,6 +10,7 @@ import {
   Power,
   ShieldCheck,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import { api } from "../tauriApi";
 import type { QualityMode, TempPairingStatusResponse } from "../types";
 
@@ -39,8 +40,9 @@ export function TempPairingView({
   isGuest,
   onBackToLogin,
 }: TempPairingViewProps) {
+  const { t } = useI18n();
   const [roleTab, setRoleTab] = useState<"host" | "controller">("host");
-  const [localAlias, setLocalAlias] = useState(defaultHostname || "我的电脑");
+  const [localAlias, setLocalAlias] = useState(defaultHostname || "FreeDesk PC");
   const [preferVirtualDisplay, setPreferVirtualDisplay] = useState(false);
   const [joinCodeInput, setJoinCodeInput] = useState("");
   const [qualityMode, setQualityMode] = useState<QualityMode>("auto");
@@ -59,7 +61,7 @@ export function TempPairingView({
         const st = await api.getTempPairingStatus(active.code, active.session_token);
         if (cancelled) return;
         if (st.status === "destroyed") {
-          setNotice("上一次一次性配对会话已断开并销毁。");
+          setNotice(t("prevSessionDestroyed"));
           return;
         }
         setRoleTab(active.role);
@@ -84,7 +86,7 @@ export function TempPairingView({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     if (!session || session.status === "destroyed") return;
@@ -109,7 +111,7 @@ export function TempPairingView({
             : null,
         );
         if (st.status === "destroyed") {
-          setNotice("对方已断开连接或会话已超时，本次配对码与临时虚拟网已永久销毁。");
+          setNotice(t("otherDisconnected"));
         }
       } catch {
         // Ignore transient poll errors
@@ -117,7 +119,7 @@ export function TempPairingView({
     }, 2000);
 
     return () => clearInterval(timer);
-  }, [session?.code, session?.sessionToken, session?.status]);
+  }, [session?.code, session?.sessionToken, session?.status, t]);
 
   async function handleCreateCode() {
     setError(null);
@@ -155,7 +157,7 @@ export function TempPairingView({
     setNotice(null);
     const clean = joinCodeInput.replace(/[\s-]+/g, "").toUpperCase();
     if (clean.length !== 6) {
-      setError("请输入完整的 6 位英文数字配对码");
+      setError(t("invalidCodeErr"));
       return;
     }
     setBusy(true);
@@ -195,7 +197,13 @@ export function TempPairingView({
         forceVirtualDisplay: session.hostPreferVirtualDisplay,
       });
       setNotice(
-        `已连接「${res.target_name}」(${res.app_name})：${res.tier.label} · 实测 ${res.measured_mbps} Mbps / ${res.measured_rtt_ms} ms`,
+        t("streamStarted", {
+          name: res.target_name,
+          app: res.app_name,
+          tier: res.tier.label,
+          mbps: res.measured_mbps,
+          rtt: res.measured_rtt_ms,
+        }),
       );
       await api.openControlToolbar(session.hostName);
     } catch (err) {
@@ -212,7 +220,7 @@ export function TempPairingView({
       await api.destroyTempPairing(session.code, session.sessionToken);
       setSession(null);
       setJoinCodeInput("");
-      setNotice("已断开连接，本次一次性配对码与临时虚拟通道已彻底销毁。");
+      setNotice(t("sessionDestroyedNotice"));
     } catch (err) {
       setError(String(err));
     } finally {
@@ -234,15 +242,13 @@ export function TempPairingView({
     <div className="pairing-container">
       <div className="pairing-header">
         <div>
-          <h2>{isGuest ? "无登录临时远控" : "一次性配对码远控"}</h2>
-          <p className="muted small">
-            6 位英文数字单次有效；任意一方断开连接，配对码与临时虚拟网立即销毁
-          </p>
+          <h2>{isGuest ? t("guestTitle") : t("loggedPairingTitle")}</h2>
+          <p className="muted small">{t("pairingSubtitle")}</p>
         </div>
         {isGuest && onBackToLogin && (
           <button type="button" className="btn-secondary" onClick={onBackToLogin}>
             <ArrowLeft size={15} />
-            返回登录
+            {t("backToLogin")}
           </button>
         )}
       </div>
@@ -255,16 +261,20 @@ export function TempPairingView({
           <div className="pairing-status-head">
             <span className={`badge ${session.status === "paired" ? "ok" : "busy"}`}>
               {session.status === "waiting"
-                ? "等待对方输入配对码..."
+                ? t("statusWaiting")
                 : session.role === "host"
-                  ? `已配对 · 正在被 ${session.controllerName ?? "控制端"} 连接`
-                  : `已配对 · 目标 ${session.hostName}`}
+                  ? t("statusHostPaired", {
+                      name: session.controllerName ?? t("unknownController"),
+                    })
+                  : t("statusControllerPaired", { name: session.hostName })}
             </span>
-            <span className="route-chip">临时通道 {session.meshNetworkName}</span>
+            <span className="route-chip">
+              {t("tempChannel", { net: session.meshNetworkName })}
+            </span>
           </div>
 
           <div className="pairing-code-box">
-            <span className="muted small">本次单次配对码</span>
+            <span className="muted small">{t("thisPairingCode")}</span>
             <div className="pairing-code-row">
               <code className="pairing-code-digits">{session.code}</code>
               <button
@@ -273,15 +283,15 @@ export function TempPairingView({
                 onClick={() => void handleCopyCode(session.code)}
               >
                 {copied ? <Check size={14} /> : <Copy size={14} />}
-                {copied ? "已复制" : "复制"}
+                {copied ? t("copied") : t("copy")}
               </button>
             </div>
             <span className="muted small">
               {session.status === "waiting"
-                ? "把上面 6 位配对码发给对方控制端；成功配对一次后即锁定不可复用"
+                ? t("waitingHint")
                 : session.hostVirtualIp
-                  ? `被控端虚拟局域网 IP：${session.hostVirtualIp}`
-                  : "正在等待被控端 EasyTier 分配虚拟局域网 IP（需被控端运行 freedesk-daemon）"}
+                  ? t("hostVirtualIp", { ip: session.hostVirtualIp })
+                  : t("waitingHostVirtualIp")}
             </span>
           </div>
 
@@ -291,11 +301,11 @@ export function TempPairingView({
                 value={qualityMode}
                 onChange={(e) => setQualityMode(e.target.value as QualityMode)}
               >
-                <option value="auto">自动画质（测速自适应）</option>
-                <option value="ultra">原画 (1080p60)</option>
-                <option value="high">高清 (1080p60)</option>
-                <option value="balanced">均衡 (1080p30)</option>
-                <option value="smooth">流畅保底 (720p30)</option>
+                <option value="auto">{t("qualityAuto")}</option>
+                <option value="ultra">{t("qualityUltra")}</option>
+                <option value="high">{t("qualityHigh")}</option>
+                <option value="balanced">{t("qualityBalanced")}</option>
+                <option value="smooth">{t("qualitySmooth")}</option>
               </select>
               <button
                 type="button"
@@ -305,10 +315,10 @@ export function TempPairingView({
               >
                 <Play size={14} />
                 {startingStream
-                  ? "正在测速并拉起 Moonlight..."
+                  ? t("launchingStream")
                   : session.hostVirtualIp
-                    ? "立即启动高清控屏"
-                    : "等待对方虚拟 IP..."}
+                    ? t("launchStream")
+                    : t("waitingTargetIp")}
               </button>
             </div>
           )}
@@ -321,7 +331,7 @@ export function TempPairingView({
                 onClick={() => void api.openControlToolbar(session.hostName)}
               >
                 <MonitorUp size={15} />
-                打开主控悬浮工具条
+                {t("openHostToolbar")}
               </button>
             )}
             {session.role === "host" && session.status === "paired" && (
@@ -329,11 +339,11 @@ export function TempPairingView({
                 type="button"
                 className="btn-secondary"
                 onClick={() =>
-                  void api.openControlledNotice(session.controllerName || "临时控制端")
+                  void api.openControlledNotice(session.controllerName || t("tempController"))
                 }
               >
                 <ShieldCheck size={15} />
-                显示被控端提醒条
+                {t("showControlledNotice")}
               </button>
             )}
             <button
@@ -343,7 +353,9 @@ export function TempPairingView({
               onClick={() => void handleDestroy()}
             >
               <Power size={15} />
-              {session.status === "waiting" ? "取消并销毁配对码" : "断开并销毁本次控制"}
+              {session.status === "waiting"
+                ? t("cancelDestroyCode")
+                : t("disconnectDestroy")}
             </button>
           </div>
         </div>
@@ -359,7 +371,7 @@ export function TempPairingView({
               }}
             >
               <Monitor size={15} />
-              我是被控端（申请配对码）
+              {t("roleHost")}
             </button>
             <button
               type="button"
@@ -370,17 +382,17 @@ export function TempPairingView({
               }}
             >
               <Link2 size={15} />
-              我是控制端（输入配对码）
+              {t("roleController")}
             </button>
           </div>
 
           <label className="field">
-            <span>本机显示名称</span>
+            <span>{t("localDisplayName")}</span>
             <input
               type="text"
               value={localAlias}
               onChange={(e) => setLocalAlias(e.target.value)}
-              placeholder="例如 家里台式机"
+              placeholder={t("localDisplayPlaceholder")}
             />
           </label>
 
@@ -392,7 +404,7 @@ export function TempPairingView({
                   checked={preferVirtualDisplay}
                   onChange={(e) => setPreferVirtualDisplay(e.target.checked)}
                 />
-                <span>关屏或无物理显示器时自动使用虚拟显示器</span>
+                <span>{t("preferVirtualDisplay")}</span>
               </label>
               <button
                 type="button"
@@ -400,18 +412,18 @@ export function TempPairingView({
                 disabled={busy}
                 onClick={() => void handleCreateCode()}
               >
-                {busy ? "正在向服务器申请..." : "申请 6 位单次配对码"}
+                {busy ? t("creatingCodeBtn") : t("createCodeBtn")}
               </button>
             </div>
           ) : (
             <form onSubmit={handleJoinCode} className="pairing-role-panel">
               <label className="field">
-                <span>输入对方提供的 6 位英文数字配对码</span>
+                <span>{t("enterCodeLabel")}</span>
                 <input
                   type="text"
                   maxLength={8}
                   className="pairing-code-input"
-                  placeholder="例如 A7K9P2"
+                  placeholder={t("enterCodePlaceholder")}
                   value={joinCodeInput}
                   onChange={(e) =>
                     setJoinCodeInput(e.target.value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase())
@@ -420,7 +432,7 @@ export function TempPairingView({
                 />
               </label>
               <button type="submit" className="btn-primary full-width" disabled={busy}>
-                {busy ? "正在配对建连..." : "立即配对并加入临时通道"}
+                {busy ? t("joiningBtn") : t("joinBtn")}
               </button>
             </form>
           )}

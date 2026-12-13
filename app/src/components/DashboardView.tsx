@@ -9,6 +9,7 @@ import {
   Trash2,
   Wifi,
 } from "lucide-react";
+import { useI18n, type MessageKey } from "../i18n";
 import { api } from "../tauriApi";
 import type {
   DaemonStatus,
@@ -27,19 +28,22 @@ interface DashboardViewProps {
   onStatusChange: (next: DaemonStatus) => void;
 }
 
-function formatLastSeen(ts: number): { label: string; isOnline: boolean } {
+function formatLastSeen(
+  ts: number,
+  t: (key: MessageKey, vars?: Record<string, string | number>) => string,
+): { label: string; isOnline: boolean } {
   const nowSec = Math.floor(Date.now() / 1000);
   const diff = Math.max(0, nowSec - ts);
   if (diff <= 90) {
-    return { label: "在线", isOnline: true };
+    return { label: t("online"), isOnline: true };
   }
   if (diff < 3600) {
-    return { label: `${Math.floor(diff / 60)} 分钟前在线`, isOnline: false };
+    return { label: t("minAgo", { n: Math.floor(diff / 60) }), isOnline: false };
   }
   if (diff < 86400) {
-    return { label: `${Math.floor(diff / 3600)} 小时前在线`, isOnline: false };
+    return { label: t("hourAgo", { n: Math.floor(diff / 3600) }), isOnline: false };
   }
-  return { label: `${Math.floor(diff / 86400)} 天前在线`, isOnline: false };
+  return { label: t("dayAgo", { n: Math.floor(diff / 86400) }), isOnline: false };
 }
 
 export function DashboardView({
@@ -50,6 +54,7 @@ export function DashboardView({
   onRefresh,
   onStatusChange,
 }: DashboardViewProps) {
+  const { t } = useI18n();
   const [refreshing, setRefreshing] = useState(false);
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [qualityMode, setQualityMode] = useState<QualityMode>("auto");
@@ -82,7 +87,7 @@ export function DashboardView({
     try {
       await api.setAllowRemote(allow);
     } catch (e) {
-      setError(`切换失败：${String(e)}`);
+      setError(`${t("toggleFailed")}${String(e)}`);
     }
   }
 
@@ -98,12 +103,23 @@ export function DashboardView({
     await onRefresh();
   }
 
+  const peerByIp = new Map(status.mesh_peers.map((p) => [p.ipv4, p]));
+  const peerByHostname = new Map(
+    status.mesh_peers
+      .filter((p) => Boolean(p.hostname))
+      .map((p) => [p.hostname.toLowerCase(), p]),
+  );
+
   async function handleConnect(dev: DeviceRecord) {
     setError(null);
     setNotice(null);
-    const targetIp = dev.virtual_ip;
+    const peerMatch =
+      (dev.virtual_ip ? peerByIp.get(dev.virtual_ip) : undefined) ??
+      peerByHostname.get(dev.hostname.toLowerCase()) ??
+      peerByHostname.get(dev.device_name.toLowerCase());
+    const targetIp = dev.virtual_ip || peerMatch?.ipv4;
     if (!targetIp) {
-      setError("对方尚未获取虚拟局域网 IP（请确认对方以管理员/服务模式运行了守护服务）");
+      setError(t("errNoVirtualIp"));
       return;
     }
 
@@ -117,7 +133,13 @@ export function DashboardView({
         forceVirtualDisplay: dev.prefer_virtual_display,
       });
       setNotice(
-        `已启动控屏「${res.target_name}」(${res.app_name})：${res.tier.label} · 实测 ${res.measured_mbps} Mbps / ${res.measured_rtt_ms} ms`,
+        t("streamStarted", {
+          name: res.target_name,
+          app: res.app_name,
+          tier: res.tier.label,
+          mbps: res.measured_mbps,
+          rtt: res.measured_rtt_ms,
+        }),
       );
       await api.openControlToolbar(dev.device_name);
     } catch (err) {
@@ -127,7 +149,6 @@ export function DashboardView({
     }
   }
 
-  const peerByIp = new Map(status.mesh_peers.map((p) => [p.ipv4, p]));
   const primaryDisplay = display?.displays?.[0];
 
   return (
@@ -135,11 +156,13 @@ export function DashboardView({
       <section className="local-banner">
         <div className="local-info">
           <div className="local-title-row">
-            <h2>我的电脑 · {status.user?.email}</h2>
+            <h2>
+              {t("myPc")} · {status.user?.email}
+            </h2>
             <span className={`badge ${status.active_controlled_by ? "busy" : "ok"}`}>
               {status.active_controlled_by
-                ? `正在被 ${status.active_controlled_by} 控制`
-                : "在线待命"}
+                ? t("controlledBy", { name: status.active_controlled_by })
+                : t("onlineStandby")}
             </span>
           </div>
           <div className="local-meta">
@@ -147,33 +170,35 @@ export function DashboardView({
               <Wifi size={14} />
               {daemonConnected
                 ? status.virtual_ip
-                  ? `守护服务运行中 · 虚拟IP ${status.virtual_ip}`
-                  : "守护服务运行中（等待虚拟IP分配）"
-                : "直连云端模式（未连本地 Daemon）"}
+                  ? t("daemonVirtualIp", { ip: status.virtual_ip })
+                  : t("daemonWaitingIp")
+                : t("cloudModeNoDaemon")}
             </span>
             <span className="meta-item">
               <Monitor size={14} />
               {display
                 ? display.should_use_virtual_display
-                  ? "未检测到物理显示器（控屏时将自动创建虚拟显示器）"
-                  : `${primaryDisplay?.friendly_name || "物理显示器"} · ${primaryDisplay?.output_technology} · ${primaryDisplay?.refresh_hz}Hz`
-                : "显示探测待命"}
+                  ? t("noPhysicalDisplay")
+                  : `${primaryDisplay?.friendly_name || t("myPc")} · ${primaryDisplay?.output_technology} · ${primaryDisplay?.refresh_hz}Hz`
+                : t("displayStandby")}
             </span>
           </div>
           {runtime && (
             <div className="runtime-chips">
               <span className={`chip ${runtime.easytier_ready ? "ok" : "warn"}`}>
-                EasyTier {runtime.easytier_ready ? "就绪" : "缺失"}
+                {runtime.easytier_ready ? t("easytierReady") : t("easytierMissing")}
               </span>
               <span className={`chip ${runtime.moonlight_ready ? "ok" : "warn"}`}>
-                Moonlight {runtime.moonlight_ready ? "就绪" : "缺失"}
+                {runtime.moonlight_ready ? t("moonlightReady") : t("moonlightMissing")}
               </span>
               <span className={`chip ${runtime.sunshine_online ? "ok" : "warn"}`}>
-                本机被控内核 {runtime.sunshine_online ? `在线 (${runtime.sunshine_hostname ?? ""})` : "未运行"}
+                {runtime.sunshine_online
+                  ? t("embeddedReady", { name: runtime.sunshine_hostname ?? "FreeDesk" })
+                  : t("embeddedStarting")}
               </span>
               {runtime.easytier_error && (
                 <span className="chip warn" title={runtime.easytier_error}>
-                  虚拟网卡需管理员/服务权限
+                  {t("needAdminWarning")}
                 </span>
               )}
             </div>
@@ -182,7 +207,7 @@ export function DashboardView({
 
         <div className="local-actions">
           <label className="switch-label">
-            <span>允许本机被控制</span>
+            <span>{t("allowRemoteSwitch")}</span>
             <input
               type="checkbox"
               checked={status.allow_remote}
@@ -196,7 +221,7 @@ export function DashboardView({
             disabled={refreshing}
           >
             <RefreshCw size={15} className={refreshing ? "spin" : ""} />
-            刷新
+            {t("refresh")}
           </button>
         </div>
       </section>
@@ -206,29 +231,27 @@ export function DashboardView({
         <div className="alert info">
           <span>{notice}</span>
           <button type="button" className="link-btn" onClick={() => setNotice(null)}>
-            关闭
+            ×
           </button>
         </div>
       )}
 
       <div className="section-header">
         <div>
-          <h3>同账号设备（{devices.length}）</h3>
-          <p className="muted">
-            登录后自动接入同一加密虚拟局域网，支持测速自适应画质与本地随时接手
-          </p>
+          <h3>{t("sameAccountDevices", { count: devices.length })}</h3>
+          <p className="muted">{t("sameAccountDesc")}</p>
         </div>
         <div className="quality-picker">
-          <span>默认画质策略：</span>
+          <span>{t("defaultQuality")}</span>
           <select
             value={qualityMode}
             onChange={(e) => setQualityMode(e.target.value as QualityMode)}
           >
-            <option value="auto">自动（随带宽切换）</option>
-            <option value="ultra">原画 (1080p60 · 20M)</option>
-            <option value="high">高清 (1080p60 · 10M)</option>
-            <option value="balanced">均衡 (1080p30 · 5M)</option>
-            <option value="smooth">流畅保底 (720p30)</option>
+            <option value="auto">{t("qualityAuto")}</option>
+            <option value="ultra">{t("qualityUltra")}</option>
+            <option value="high">{t("qualityHigh")}</option>
+            <option value="balanced">{t("qualityBalanced")}</option>
+            <option value="smooth">{t("qualitySmooth")}</option>
           </select>
         </div>
       </div>
@@ -236,17 +259,17 @@ export function DashboardView({
       {devices.length === 0 ? (
         <div className="empty-card">
           <Laptop size={36} />
-          <h4>暂无其他已绑定设备</h4>
-          <p className="muted">
-            在家里或公司的另一台电脑上安装 FreeDesk 并登录同一个邮箱，它会自动出现在这里。
-          </p>
+          <h4>{t("noOtherDevicesTitle")}</h4>
+          <p className="muted">{t("noOtherDevicesDesc")}</p>
         </div>
       ) : (
         <div className="device-grid">
           {devices.map((dev) => {
             const isSelf = dev.id === status.device_id;
-            const seen = formatLastSeen(dev.last_seen_at);
-            const peer = dev.virtual_ip ? peerByIp.get(dev.virtual_ip) : undefined;
+            const seen = formatLastSeen(dev.last_seen_at, t);
+            const peer =
+              (dev.virtual_ip ? peerByIp.get(dev.virtual_ip) : undefined) ??
+              peerByHostname.get(dev.hostname.toLowerCase());
             const online = isSelf || Boolean(peer) || seen.isOnline;
 
             return (
@@ -272,13 +295,13 @@ export function DashboardView({
                           className="btn-small"
                           onClick={() => void handleRenameSubmit(dev.id)}
                         >
-                          保存
+                          {t("save")}
                         </button>
                       </div>
                     ) : (
                       <div className="name-row">
                         <strong
-                          title="双击重命名"
+                          title={t("renameTooltip")}
                           onDoubleClick={() => {
                             setRenamingId(dev.id);
                             setRenameDraft(dev.device_name);
@@ -286,7 +309,7 @@ export function DashboardView({
                         >
                           {dev.device_name}
                         </strong>
-                        {isSelf && <span className="tag-self">本机</span>}
+                        {isSelf && <span className="tag-self">{t("selfTag")}</span>}
                       </div>
                     )}
                     <span className="muted small">
@@ -298,7 +321,7 @@ export function DashboardView({
                 <div className="device-status-row">
                   <span className={`dot-label ${online ? "online" : "offline"}`}>
                     <i className="dot" />
-                    {isSelf ? "本机在线" : seen.label}
+                    {isSelf ? t("selfOnline") : seen.label}
                   </span>
                   {peer ? (
                     <span className="route-chip">
@@ -320,20 +343,20 @@ export function DashboardView({
                   >
                     <Play size={14} />
                     {isSelf
-                      ? "当前设备"
+                      ? t("currentDevice")
                       : connectingId === dev.id
-                        ? "测速连线中..."
+                        ? t("connectingStream")
                         : !dev.allow_remote
-                          ? "对方暂停被控"
+                          ? t("remoteDisabled")
                           : online
-                            ? "控制桌面"
-                            : "设备离线"}
+                            ? t("controlDesktop")
+                            : t("offline")}
                   </button>
                   {!isSelf && (
                     <button
                       type="button"
                       className="btn-icon"
-                      title="移除设备"
+                      title={t("removeDevice")}
                       onClick={() => void handleDelete(dev.id)}
                     >
                       <Trash2 size={15} />
@@ -349,21 +372,21 @@ export function DashboardView({
       <div className="preview-strip">
         <span className="muted small">
           <ShieldAlert size={14} />
-          交互窗口调试：
+          {t("debugWindows")}
         </span>
         <button
           type="button"
           className="btn-small"
-          onClick={() => void api.openControlToolbar("家里书房电脑")}
+          onClick={() => void api.openControlToolbar(t("defaultTarget"))}
         >
-          打开主控顶部悬浮条
+          {t("openToolbar")}
         </button>
         <button
           type="button"
           className="btn-small"
-          onClick={() => void api.openControlledNotice("公司笔记本")}
+          onClick={() => void api.openControlledNotice(t("otherDevice"))}
         >
-          打开被控右下角提醒条
+          {t("openNotice")}
         </button>
       </div>
     </div>

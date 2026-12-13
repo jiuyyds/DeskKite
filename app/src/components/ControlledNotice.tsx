@@ -1,9 +1,11 @@
 import { ShieldCheck, X } from "lucide-react";
+import { useI18n } from "../i18n";
 import { api } from "../tauriApi";
 
 export function ControlledNotice() {
+  const { t } = useI18n();
   const params = new URLSearchParams(window.location.hash.split("?")[1] ?? "");
-  const controller = params.get("controller") || "另一台设备";
+  const controller = params.get("controller") || t("otherDevice");
 
   async function handleDisconnect() {
     await api.disconnectSession();
@@ -13,16 +15,14 @@ export function ControlledNotice() {
   return (
     <div className="controlled-notice" data-tauri-drag-region>
       <ShieldCheck size={16} className="notice-icon" />
-      <span>
-        正在被 <strong>{controller}</strong> 远程控制（本地可随时操作）
-      </span>
+      <span>{t("controlledBanner", { name: controller })}</span>
       <button
         type="button"
         className="notice-disconnect"
         onClick={() => void handleDisconnect()}
       >
         <X size={13} />
-        一键断开
+        {t("oneClickDisconnect")}
       </button>
     </div>
   );

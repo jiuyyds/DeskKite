@@ -6,6 +6,7 @@ import { LoginView } from "./components/LoginView";
 import { OverlayToolbar } from "./components/OverlayToolbar";
 import { SettingsView } from "./components/SettingsView";
 import { TempPairingView } from "./components/TempPairingView";
+import { useI18n } from "./i18n";
 import { api } from "./tauriApi";
 import type { AppBootstrapState, DaemonStatus, DeviceRecord } from "./types";
 
@@ -21,6 +22,7 @@ export function App() {
 }
 
 function MainApp() {
+  const { t } = useI18n();
   const [boot, setBoot] = useState<AppBootstrapState | null>(null);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [activeTab, setActiveTab] = useState<"devices" | "pairing" | "settings">("devices");
@@ -77,7 +79,7 @@ function MainApp() {
     return (
       <div className="loading-screen">
         <Monitor size={32} />
-        <p>{loadError ? `加载失败：${loadError}` : "正在连接 FreeDesk..."}</p>
+        <p>{loadError ? `${t("loadFailed")}${loadError}` : t("loading")}</p>
       </div>
     );
   }
@@ -124,7 +126,7 @@ function MainApp() {
             onClick={() => setActiveTab("devices")}
           >
             <Monitor size={17} />
-            我的设备
+            {t("navDevices")}
           </button>
           <button
             type="button"
@@ -132,7 +134,7 @@ function MainApp() {
             onClick={() => setActiveTab("pairing")}
           >
             <Link2 size={17} />
-            配对码远控
+            {t("navPairing")}
           </button>
           <button
             type="button"
@@ -140,14 +142,14 @@ function MainApp() {
             onClick={() => setActiveTab("settings")}
           >
             <Settings size={17} />
-            设置
+            {t("navSettings")}
           </button>
         </nav>
 
         <div className="sidebar-foot">
           <span className={`dot-label ${boot.daemon_connected ? "online" : "warn"}`}>
             <i className="dot" />
-            {boot.daemon_connected ? "守护服务运行中" : "直连云端模式"}
+            {boot.daemon_connected ? t("daemonOnline") : t("cloudDirect")}
           </span>
         </div>
       </aside>

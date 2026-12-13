@@ -43,6 +43,13 @@ pub fn default_sunshine_auth_path() -> PathBuf {
     base.join("FreeDesk").join("sunshine.dpapi.bin")
 }
 
+pub fn default_embedded_sunshine_auth_path() -> PathBuf {
+    let base = std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("FreeDesk").join("embedded_sunshine.dpapi.bin")
+}
+
 pub fn dpapi_protect(plaintext: &[u8]) -> Result<Vec<u8>, String> {
     let input = CRYPT_INTEGER_BLOB {
         cbData: plaintext.len() as u32,

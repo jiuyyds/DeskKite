@@ -41,8 +41,17 @@
       "nsis": {
         "installMode": "perMachine",
         "installerHooks": "nsis/hooks.nsh",
-        "languages": ["SimpChinese", "English"],
-        "displayLanguageSelector": false
+        "languages": [
+          "SimpChinese",
+          "TradChinese",
+          "English",
+          "Japanese",
+          "Korean",
+          "German",
+          "French",
+          "Spanish"
+        ],
+        "displayLanguageSelector": true
       }
     }
   }

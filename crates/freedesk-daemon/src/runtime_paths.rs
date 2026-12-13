@@ -5,6 +5,7 @@ pub struct RuntimePaths {
     pub easytier_core: PathBuf,
     pub easytier_cli: PathBuf,
     pub moonlight_exe: PathBuf,
+    pub sunshine_exe: PathBuf,
 }
 
 impl RuntimePaths {
@@ -14,6 +15,7 @@ impl RuntimePaths {
             easytier_core: root.join("easytier").join("easytier-core.exe"),
             easytier_cli: root.join("easytier").join("easytier-cli.exe"),
             moonlight_exe: root.join("moonlight").join("Moonlight.exe"),
+            sunshine_exe: root.join("sunshine").join("sunshine.exe"),
         }
     }
 

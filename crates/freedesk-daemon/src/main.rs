@@ -2,6 +2,7 @@ mod controller;
 mod credentials;
 mod display;
 mod easytier;
+mod embedded_sunshine;
 mod host_gateway;
 mod ipc_server;
 mod power;
@@ -26,6 +27,7 @@ use crate::controller::StreamManager;
 use crate::credentials::{default_session_path, load_session, save_session};
 use crate::display::probe_active_displays;
 use crate::easytier::EasyTierManager;
+use crate::embedded_sunshine::EmbeddedSunshineManager;
 use crate::host_gateway::run_host_gateway;
 use crate::ipc_server::{
     run_named_pipe_server, start_account_mesh_if_possible, DaemonContext, DaemonState,
@@ -206,7 +208,18 @@ async fn run_daemon_loop(
         paths.easytier_core.clone(),
         paths.easytier_cli.clone(),
     )));
+    let embedded_sunshine = Arc::new(Mutex::new(EmbeddedSunshineManager::new(
+        paths.sunshine_exe.clone(),
+        is_service_mode,
+    )));
     let stream = Arc::new(Mutex::new(StreamManager::new(paths.moonlight_exe.clone())));
+
+    {
+        let mut emb = embedded_sunshine.lock().await;
+        if let Err(e) = emb.ensure_running().await {
+            warn!("Embedded Sunshine startup deferred/failed: {e}");
+        }
+    }
 
     let ctx = DaemonContext {
         state: Arc::clone(&state),
@@ -232,31 +245,56 @@ async fn run_daemon_loop(
         }
     });
 
-    // Periodic EasyTier peer telemetry + adaptive quality loop
+    // Periodic EasyTier peer telemetry + embedded Sunshine watchdog + adaptive quality loop
     let mesh_ctx = ctx.clone();
+    let mesh_emb = Arc::clone(&embedded_sunshine);
     let mesh_handle = tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(3));
         loop {
             interval.tick().await;
+            {
+                let mut emb = mesh_emb.lock().await;
+                if let Err(e) = emb.ensure_running().await {
+                    warn!("Embedded Sunshine watchdog check failed: {e}");
+                }
+            }
+
             let (is_active, vip, peers) = {
                 let mut easy = mesh_ctx.easy.lock().await;
                 if !easy.is_active() {
                     (false, None, Vec::new())
                 } else {
-                    let vip = easy.query_local_ipv4().await.unwrap_or(None);
+                    let queried = easy.query_local_ipv4().await.unwrap_or(None);
+                    let vip = queried.or_else(|| easy.assigned_ipv4());
                     let peers = easy.query_peers().await.unwrap_or_default();
                     (true, vip, peers)
                 }
             };
 
             if is_active {
-                {
+                let changed_vip = {
                     let mut guard = mesh_ctx.state.write().await;
+                    let changed = vip.is_some() && guard.virtual_ip != vip;
                     if vip.is_some() {
-                        guard.virtual_ip = vip;
+                        guard.virtual_ip = vip.clone();
                     }
                     guard.mesh_peers = peers.clone();
+                    if changed {
+                        Some((
+                            guard.api.clone(),
+                            guard.access_token.clone(),
+                            guard.session.as_ref().map(|s| s.device_id.clone()),
+                            guard.virtual_ip.clone(),
+                        ))
+                    } else {
+                        None
+                    }
+                };
+
+                if let Some((api, Some(token), Some(dev_id), Some(new_ip))) = changed_vip {
+                    let _ = api.heartbeat(&token, &dev_id, Some(&new_ip)).await;
                 }
+
                 let mut st = mesh_ctx.stream.lock().await;
                 st.tick_adaptive(&peers).await;
             }
@@ -302,6 +340,10 @@ async fn run_daemon_loop(
     {
         let mut st = stream.lock().await;
         st.disconnect().await;
+    }
+    {
+        let mut emb = embedded_sunshine.lock().await;
+        emb.stop().await;
     }
     {
         let mut ez = easy.lock().await;

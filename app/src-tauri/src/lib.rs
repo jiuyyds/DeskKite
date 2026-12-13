@@ -678,6 +678,7 @@ async fn create_temp_pairing(
         network_secret: resp.mesh.network_secret.clone(),
         peer_uris,
         hostname: Some(name),
+        ipv4: Some("10.144.252.1/16".to_string()),
     })
     .await;
 
@@ -717,6 +718,7 @@ async fn join_temp_pairing(
         network_secret: resp.mesh.network_secret.clone(),
         peer_uris,
         hostname: Some(name),
+        ipv4: Some("10.144.252.2/16".to_string()),
     })
     .await;
 
@@ -863,6 +865,25 @@ async fn close_current_window(window: tauri::Window) -> Result<(), String> {
     window.close().map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn get_install_language() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let raw = std::fs::read_to_string(dir.join("install-lang.txt")).ok()?;
+    let mapped = match raw.trim() {
+        "2052" => "zh-CN",
+        "1028" => "zh-TW",
+        "1033" => "en",
+        "1041" => "ja",
+        "1042" => "ko",
+        "1031" => "de",
+        "1036" => "fr",
+        "1034" => "es",
+        _ => return None,
+    };
+    Some(mapped.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -972,6 +993,7 @@ pub fn run() {
             open_control_toolbar,
             open_controlled_notice,
             close_current_window,
+            get_install_language,
         ])
         .run(tauri::generate_context!())
         .expect("error while running FreeDesk application");

@@ -5,8 +5,8 @@ use tracing::{info, warn};
 
 use crate::credentials::SunshineAuth;
 
-const SUNSHINE_HTTP_URL: &str = "http://127.0.0.1:47989";
-const SUNSHINE_WEBUI_URL: &str = "https://127.0.0.1:47990";
+pub const EXTERNAL_SUNSHINE_HTTP_PORT: u16 = 47989;
+pub const EXTERNAL_SUNSHINE_WEBUI_PORT: u16 = 47990;
 
 fn build_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
@@ -16,13 +16,14 @@ fn build_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("sunshine http client build: {e}"))
 }
 
-pub async fn probe_local_sunshine() -> Result<HostServerInfo, String> {
+pub async fn probe_sunshine(http_port: u16) -> Result<HostServerInfo, String> {
     let client = build_client()?;
+    let url = format!("http://127.0.0.1:{http_port}/serverinfo");
     let res = client
-        .get(format!("{SUNSHINE_HTTP_URL}/serverinfo"))
+        .get(&url)
         .send()
         .await
-        .map_err(|e| format!("sunshine /serverinfo unreachable: {e}"))?;
+        .map_err(|e| format!("sunshine /serverinfo ({url}) unreachable: {e}"))?;
     if !res.status().is_success() {
         return Err(format!("sunshine /serverinfo HTTP {}", res.status()));
     }
@@ -34,13 +35,15 @@ pub async fn probe_local_sunshine() -> Result<HostServerInfo, String> {
 }
 
 pub async fn submit_pin(
+    webui_port: u16,
     auth: &SunshineAuth,
     pin: &str,
     client_name: &str,
 ) -> Result<(), String> {
     let client = build_client()?;
+    let url = format!("https://127.0.0.1:{webui_port}/api/pin");
     let res = client
-        .post(format!("{SUNSHINE_WEBUI_URL}/api/pin"))
+        .post(&url)
         .basic_auth(&auth.username, Some(&auth.password))
         .json(&serde_json::json!({
             "pin": pin,
@@ -58,10 +61,11 @@ pub async fn submit_pin(
     Ok(())
 }
 
-pub async fn close_active_app(auth: &SunshineAuth) -> Result<(), String> {
+pub async fn close_active_app(webui_port: u16, auth: &SunshineAuth) -> Result<(), String> {
     let client = build_client()?;
+    let url = format!("https://127.0.0.1:{webui_port}/api/apps/close");
     let res = client
-        .post(format!("{SUNSHINE_WEBUI_URL}/api/apps/close"))
+        .post(&url)
         .basic_auth(&auth.username, Some(&auth.password))
         .send()
         .await
@@ -76,14 +80,18 @@ pub async fn close_active_app(auth: &SunshineAuth) -> Result<(), String> {
 }
 
 /// Best-effort Apollo multi-client permission grant.
-/// Vanilla Sunshine does not have `perm` on clients and will ignore or 404 this gracefully.
-pub async fn grant_apollo_client_permissions(auth: &SunshineAuth, client_name: &str) {
+/// Vanilla Sunshine does not expose `perm` on clients and degrades gracefully.
+pub async fn grant_apollo_client_permissions(
+    webui_port: u16,
+    auth: &SunshineAuth,
+    client_name: &str,
+) {
     let Ok(client) = build_client() else {
         return;
     };
 
     let Ok(res) = client
-        .get(format!("{SUNSHINE_WEBUI_URL}/api/clients/list"))
+        .get(format!("https://127.0.0.1:{webui_port}/api/clients/list"))
         .basic_auth(&auth.username, Some(&auth.password))
         .send()
         .await
@@ -103,7 +111,6 @@ pub async fn grant_apollo_client_permissions(auth: &SunshineAuth, client_name: &
         return;
     };
 
-    // Match all entries with `client_name` that expose a `perm` field, or fall back to the latest entry with `perm`.
     let matched: Vec<&serde_json::Value> = clients
         .iter()
         .filter(|item| {
@@ -137,7 +144,7 @@ pub async fn grant_apollo_client_permissions(auth: &SunshineAuth, client_name: &
             .unwrap_or(client_name);
 
         let update_res = client
-            .post(format!("{SUNSHINE_WEBUI_URL}/api/clients/update"))
+            .post(format!("https://127.0.0.1:{webui_port}/api/clients/update"))
             .basic_auth(&auth.username, Some(&auth.password))
             .json(&serde_json::json!({
                 "uuid": uuid,

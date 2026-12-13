@@ -5,14 +5,16 @@ $root = Split-Path -Parent $PSScriptRoot
 $runtimeDir = Join-Path $root "runtime"
 $easytierSrc = Join-Path $runtimeDir "easytier"
 $moonlightSrc = Join-Path $runtimeDir "moonlight"
+$sunshineSrc = Join-Path $runtimeDir "sunshine"
 $appDir = Join-Path $root "app"
 $tauriDir = Join-Path $appDir "src-tauri"
 $bundleResDir = Join-Path $tauriDir "bundle-resources"
 
-# 1. Ensure EasyTier + Moonlight sidecars exist
+# 1. Ensure EasyTier + Moonlight + Sunshine sidecars exist
 $etCore = Join-Path $easytierSrc "easytier-core.exe"
 $mlExe = Join-Path $moonlightSrc "Moonlight.exe"
-if (-not ((Test-Path $etCore) -and (Test-Path $mlExe))) {
+$sunExe = Join-Path $sunshineSrc "sunshine.exe"
+if (-not ((Test-Path $etCore) -and (Test-Path $mlExe) -and (Test-Path $sunExe))) {
   Write-Host "Runtime sidecars missing; fetching via scripts/fetch-sidecars.ps1..."
   & (Join-Path $PSScriptRoot "fetch-sidecars.ps1")
   if ($LASTEXITCODE -ne 0) {
@@ -45,11 +47,19 @@ if (Test-Path $bundleResDir) {
 $stagedRuntime = Join-Path $bundleResDir "runtime"
 $stagedEasytier = Join-Path $stagedRuntime "easytier"
 $stagedMoonlight = Join-Path $stagedRuntime "moonlight"
-New-Item -ItemType Directory -Path $stagedEasytier, $stagedMoonlight -Force | Out-Null
+$stagedSunshine = Join-Path $stagedRuntime "sunshine"
+New-Item -ItemType Directory -Path $stagedEasytier, $stagedMoonlight, $stagedSunshine -Force | Out-Null
 
 Copy-Item $daemonExe (Join-Path $bundleResDir "freedesk-daemon.exe") -Force
 Copy-Item (Join-Path $easytierSrc "*") $stagedEasytier -Recurse -Force
 Copy-Item (Join-Path $moonlightSrc "*") $stagedMoonlight -Recurse -Force
+Copy-Item (Join-Path $sunshineSrc "*") $stagedSunshine -Recurse -Force
+
+# Ensure no pre-existing user credentials/state leak into bundled Sunshine
+Remove-Item (Join-Path $stagedSunshine "sunshine.conf") -Force -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $stagedSunshine "sunshine_state.json") -Force -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $stagedSunshine "sunshine_creds.json") -Force -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $stagedSunshine "credentials") -Recurse -Force -ErrorAction SilentlyContinue
 
 # Remove portable.dat & any local Moonlight.ini so installed Moonlight uses writable HKCU registry in Program Files
 Remove-Item (Join-Path $stagedMoonlight "portable.dat") -Force -ErrorAction SilentlyContinue

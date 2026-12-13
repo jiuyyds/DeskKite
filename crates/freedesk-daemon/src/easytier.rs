@@ -4,6 +4,7 @@ use std::process::Stdio;
 
 use freedesk_core::ipc::MeshPeerStatus;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use tokio::process::{Child, Command};
 
 #[derive(Debug, Clone)]
@@ -15,6 +16,17 @@ pub struct EasyTierConfig {
     pub hostname: String,
     pub peer_uris: Vec<String>,
     pub rpc_portal: String,
+    pub ipv4: Option<String>,
+}
+
+/// Derives a collision-resistant virtual LAN CIDR (`10.144.<10..249>.<2..251>/16`)
+/// from a stable seed (such as `device_id`) so the node immediately gets a virtual IP
+/// without waiting for remote DHCP discovery.
+pub fn derive_deterministic_ipv4(seed: &str) -> String {
+    let digest = Sha256::digest(seed.as_bytes());
+    let o1 = (digest[0] % 240) + 10;
+    let o2 = (digest[1] % 250) + 2;
+    format!("10.144.{o1}.{o2}/16")
 }
 
 pub struct EasyTierProcess {
@@ -35,9 +47,15 @@ impl EasyTierProcess {
             .arg("--network-secret")
             .arg(&cfg.network_secret)
             .arg("--hostname")
-            .arg(&cfg.hostname)
-            .arg("-d")
-            .arg("--rpc-portal")
+            .arg(&cfg.hostname);
+
+        if let Some(ref ip_cidr) = cfg.ipv4 {
+            cmd.arg("-i").arg(ip_cidr);
+        } else {
+            cmd.arg("-d");
+        }
+
+        cmd.arg("--rpc-portal")
             .arg(&cfg.rpc_portal)
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -73,6 +91,7 @@ pub struct EasyTierManager {
     pub rpc_portal: String,
     process: Option<EasyTierProcess>,
     current_network_name: Option<String>,
+    assigned_ipv4: Option<String>,
 }
 
 impl EasyTierManager {
@@ -83,11 +102,16 @@ impl EasyTierManager {
             rpc_portal: "127.0.0.1:15888".to_string(),
             process: None,
             current_network_name: None,
+            assigned_ipv4: None,
         }
     }
 
     pub fn is_active(&mut self) -> bool {
         self.process.as_mut().is_some_and(|p| p.is_running())
+    }
+
+    pub fn assigned_ipv4(&self) -> Option<String> {
+        self.assigned_ipv4.clone()
     }
 
     pub async fn start(
@@ -96,6 +120,7 @@ impl EasyTierManager {
         network_secret: String,
         hostname: String,
         peer_uris: Vec<String>,
+        ipv4: Option<String>,
     ) -> Result<(), String> {
         if self.current_network_name.as_deref() == Some(network_name.as_str()) && self.is_active()
         {
@@ -103,6 +128,12 @@ impl EasyTierManager {
         }
 
         self.stop().await;
+
+        let stripped_ip = ipv4
+            .as_deref()
+            .and_then(|s| s.split('/').next())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
         let cfg = EasyTierConfig {
             core_bin: self.core_bin.clone(),
@@ -112,10 +143,12 @@ impl EasyTierManager {
             hostname,
             peer_uris,
             rpc_portal: self.rpc_portal.clone(),
+            ipv4,
         };
         let proc = EasyTierProcess::spawn(&cfg)?;
         self.process = Some(proc);
         self.current_network_name = Some(network_name);
+        self.assigned_ipv4 = stripped_ip;
         Ok(())
     }
 
@@ -124,6 +157,7 @@ impl EasyTierManager {
             p.stop().await;
         }
         self.current_network_name = None;
+        self.assigned_ipv4 = None;
     }
 
     pub async fn query_local_ipv4(&self) -> Result<Option<String>, String> {
@@ -289,5 +323,16 @@ mod tests {
             Some("10.144.0.5".to_string())
         );
         assert_eq!(parse_easytier_node_ipv4(r#"{"ipv4_addr":""}"#), None);
+    }
+
+    #[test]
+    fn derives_deterministic_mesh_ipv4() {
+        let a = derive_deterministic_ipv4("device-uuid-1");
+        let b = derive_deterministic_ipv4("device-uuid-1");
+        let c = derive_deterministic_ipv4("device-uuid-2");
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert!(a.starts_with("10.144."));
+        assert!(a.ends_with("/16"));
     }
 }

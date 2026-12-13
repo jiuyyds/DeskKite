@@ -16,12 +16,18 @@ const DEFAULT_GATEWAY_PORT: u16 = 48190;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+fn default_external_http_port() -> u16 {
+    47989
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[allow(dead_code)]
 pub struct HostCapabilities {
     pub allow_remote: bool,
     pub hostname: String,
     pub sunshine_online: bool,
+    #[serde(default = "default_external_http_port")]
+    pub sunshine_http_port: u16,
     pub sunshine_https_port: u16,
     pub recommended_app: String,
     pub used_virtual_display: bool,
@@ -36,6 +42,7 @@ pub struct ProbeMetrics {
 
 pub struct ActiveDesktopStream {
     pub target_ip: String,
+    pub moonlight_host: String,
     pub target_name: String,
     pub app_name: String,
     pub mesh_secret: String,
@@ -118,14 +125,21 @@ impl DesktopStreamManager {
         }
         if !caps.sunshine_online {
             return Err(
-                "对方电脑尚未启动 Sunshine 或 Apollo 串流服务，请先在对方电脑安装并运行 Sunshine/Apollo"
+                "对方 FreeDesk 内置串流内核尚未就绪，请稍等几秒重试或检查对方守护服务"
                     .to_string(),
             );
         }
 
+        let moonlight_host = if caps.sunshine_http_port == 47989 {
+            target_ip.clone()
+        } else {
+            format!("{target_ip}:{}", caps.sunshine_http_port)
+        };
+
         let available_apps = ensure_moonlight_paired(
             &self.moonlight_exe,
             &target_ip,
+            &moonlight_host,
             port,
             &mesh_secret,
             local_hostname,
@@ -158,10 +172,11 @@ impl DesktopStreamManager {
         notify_host_session_start(&target_ip, port, &mesh_secret, local_hostname).await;
 
         self.stop_child_only().await;
-        let child = spawn_moonlight(&self.moonlight_exe, &target_ip, &app_name, &tier)?;
+        let child = spawn_moonlight(&self.moonlight_exe, &moonlight_host, &app_name, &tier)?;
 
         self.active = Some(ActiveDesktopStream {
             target_ip: target_ip.clone(),
+            moonlight_host,
             target_name: target_name.clone(),
             app_name: app_name.clone(),
             mesh_secret,
@@ -198,7 +213,7 @@ impl DesktopStreamManager {
 
         active.child = spawn_moonlight(
             &self.moonlight_exe,
-            &active.target_ip,
+            &active.moonlight_host,
             &active.app_name,
             &next_tier,
         )?;
@@ -242,7 +257,7 @@ impl DesktopStreamManager {
             let _ = active.child.wait().await;
             if let Ok(child) = spawn_moonlight(
                 &self.moonlight_exe,
-                &active.target_ip,
+                &active.moonlight_host,
                 &active.app_name,
                 &decision.tier,
             ) {
@@ -366,17 +381,18 @@ async fn run_moonlight_list(moonlight_exe: &Path, target_ip: &str) -> Result<Vec
 pub async fn ensure_moonlight_paired(
     moonlight_exe: &Path,
     target_ip: &str,
+    moonlight_host: &str,
     gateway_port: u16,
     mesh_secret: &str,
     local_hostname: &str,
 ) -> Result<Vec<String>, String> {
-    if let Ok(apps) = run_moonlight_list(moonlight_exe, target_ip).await {
+    if let Ok(apps) = run_moonlight_list(moonlight_exe, moonlight_host).await {
         return Ok(apps);
     }
 
     let pin = generate_random_pin();
     let pair_child = no_window_command(moonlight_exe)
-        .args(["pair", target_ip, "--pin", &pin])
+        .args(["pair", moonlight_host, "--pin", &pin])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -461,7 +477,7 @@ pub async fn ensure_moonlight_paired(
         return Err(format!("自动配对失败：{detail}"));
     }
 
-    run_moonlight_list(moonlight_exe, target_ip)
+    run_moonlight_list(moonlight_exe, moonlight_host)
         .await
         .map_err(|e| format!("配对已完成但读取对方桌面应用列表失败：{e}"))
 }

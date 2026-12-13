@@ -19,14 +19,25 @@ use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 
 use crate::controller::StreamManager;
 use crate::credentials::{
-    clear_session, default_session_path, default_sunshine_auth_path, load_sunshine_auth,
-    save_session, save_sunshine_auth, StoredSession, SunshineAuth,
+    clear_session, default_embedded_sunshine_auth_path, default_session_path,
+    default_sunshine_auth_path, load_sunshine_auth, save_session, save_sunshine_auth,
+    StoredSession, SunshineAuth,
 };
 use crate::display::probe_active_displays;
-use crate::easytier::EasyTierManager;
+use crate::easytier::{derive_deterministic_ipv4, EasyTierManager};
+use crate::embedded_sunshine::EMBEDDED_SUNSHINE_HTTP_PORT;
 use crate::power::set_keep_awake;
 use crate::runtime_paths::RuntimePaths;
-use crate::sunshine;
+use crate::sunshine::{self, EXTERNAL_SUNSHINE_HTTP_PORT};
+
+const DEFAULT_PUBLIC_NODES: &[&str] = &[
+    "tcp://183.230.36.171:11010",
+    "tcp://easytier.weiai.org.cn:11010",
+    "tcp://et-cn-02.kivotos.online:11010",
+    "tcp://et1.fuis.top:11010",
+    "wss://et.chinokou.cn",
+    "tcp://et.sumnight.top:11010",
+];
 
 #[derive(Debug)]
 pub struct DaemonState {
@@ -83,12 +94,13 @@ pub struct DaemonContext {
 }
 
 pub async fn start_account_mesh_if_possible(ctx: &DaemonContext) {
-    let (api, token, mesh, dev_name) = {
+    let (api, token, mesh, dev_id, dev_name) = {
         let guard = ctx.state.read().await;
         (
             guard.api.clone(),
             guard.access_token.clone(),
             guard.session.as_ref().map(|s| s.mesh.clone()),
+            guard.session.as_ref().map(|s| s.device_id.clone()),
             guard
                 .session
                 .as_ref()
@@ -103,24 +115,49 @@ pub async fn start_account_mesh_if_possible(ctx: &DaemonContext) {
         return;
     };
 
-    let peer_uris = if let Some(t) = token {
-        match api.network_bootstrap(&t).await {
+    let mut peer_uris: Vec<String> = if let Some(ref t) = token {
+        match api.network_bootstrap(t).await {
             Ok(b) => b.public_nodes.into_iter().map(|n| n.uri).collect(),
-            Err(_) => vec!["tcp://public.easytier.top:11010".to_string()],
+            Err(_) => Vec::new(),
         }
     } else {
-        vec!["tcp://public.easytier.top:11010".to_string()]
+        Vec::new()
+    };
+    if peer_uris.is_empty() {
+        peer_uris = DEFAULT_PUBLIC_NODES.iter().map(|s| (*s).to_string()).collect();
+    }
+
+    let seed = dev_id.clone().unwrap_or_else(|| dev_name.clone());
+    let ipv4_cidr = derive_deterministic_ipv4(&seed);
+
+    let (start_res, assigned_ip) = {
+        let mut easy = ctx.easy.lock().await;
+        let res = easy
+            .start(
+                mesh.network_name,
+                mesh.network_secret.clone(),
+                dev_name,
+                peer_uris,
+                Some(ipv4_cidr),
+            )
+            .await;
+        let ip = easy.assigned_ipv4();
+        (res, ip)
     };
 
-    let mut easy = ctx.easy.lock().await;
-    match easy
-        .start(mesh.network_name, mesh.network_secret.clone(), dev_name, peer_uris)
-        .await
-    {
+    match start_res {
         Ok(()) => {
-            let mut guard = ctx.state.write().await;
-            guard.active_mesh_secret = Some(mesh.network_secret);
-            guard.easytier_error = None;
+            {
+                let mut guard = ctx.state.write().await;
+                guard.active_mesh_secret = Some(mesh.network_secret);
+                guard.easytier_error = None;
+                if assigned_ip.is_some() {
+                    guard.virtual_ip = assigned_ip.clone();
+                }
+            }
+            if let (Some(t), Some(id), Some(ip)) = (token, dev_id, assigned_ip) {
+                let _ = api.heartbeat(&t, &id, Some(&ip)).await;
+            }
         }
         Err(e) => {
             warn!("EasyTier start skipped/failed: {e}");
@@ -286,11 +323,26 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             },
         },
         IpcRequest::GetRuntimeStatus => {
-            let sunshine_info = sunshine::probe_local_sunshine().await.ok();
-            let sunshine_credentials_saved = load_sunshine_auth(&default_sunshine_auth_path())
+            let embedded_info = sunshine::probe_sunshine(EMBEDDED_SUNSHINE_HTTP_PORT)
+                .await
+                .ok();
+            let sunshine_info = if embedded_info.is_some() {
+                embedded_info
+            } else {
+                sunshine::probe_sunshine(EXTERNAL_SUNSHINE_HTTP_PORT)
+                    .await
+                    .ok()
+            };
+            let embedded_creds_saved =
+                load_sunshine_auth(&default_embedded_sunshine_auth_path())
+                    .ok()
+                    .flatten()
+                    .is_some();
+            let external_creds_saved = load_sunshine_auth(&default_sunshine_auth_path())
                 .ok()
                 .flatten()
                 .is_some();
+            let sunshine_credentials_saved = embedded_creds_saved || external_creds_saved;
 
             let (active_stream_target, active_quality_tier, last_probe_mbps, last_probe_rtt_ms) = {
                 let st = ctx.stream.lock().await;
@@ -356,21 +408,34 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             network_secret,
             peer_uris,
             hostname,
+            ipv4,
         } => {
             let host = hostname
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| {
                     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WINDOWS-PC".into())
                 });
-            let mut easy = ctx.easy.lock().await;
-            match easy
-                .start(network_name, network_secret.clone(), host, peer_uris)
-                .await
-            {
+            let peers = if peer_uris.is_empty() {
+                DEFAULT_PUBLIC_NODES.iter().map(|s| (*s).to_string()).collect()
+            } else {
+                peer_uris
+            };
+            let (res, assigned_ip) = {
+                let mut easy = ctx.easy.lock().await;
+                let res = easy
+                    .start(network_name, network_secret.clone(), host, peers, ipv4)
+                    .await;
+                let ip = easy.assigned_ipv4();
+                (res, ip)
+            };
+            match res {
                 Ok(()) => {
                     let mut guard = ctx.state.write().await;
                     guard.active_mesh_secret = Some(network_secret);
                     guard.easytier_error = None;
+                    if assigned_ip.is_some() {
+                        guard.virtual_ip = assigned_ip;
+                    }
                     IpcResponse::Ok
                 }
                 Err(message) => {

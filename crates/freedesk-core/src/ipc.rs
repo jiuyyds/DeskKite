@@ -127,6 +127,8 @@ pub enum IpcRequest {
         network_secret: String,
         peer_uris: Vec<String>,
         hostname: Option<String>,
+        #[serde(default)]
+        ipv4: Option<String>,
     },
     StopMesh,
     StartRemoteControl {

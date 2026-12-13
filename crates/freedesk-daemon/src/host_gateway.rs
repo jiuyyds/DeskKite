@@ -8,10 +8,15 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
-use crate::credentials::{default_sunshine_auth_path, load_sunshine_auth};
+use crate::credentials::{
+    default_embedded_sunshine_auth_path, default_sunshine_auth_path, load_sunshine_auth,
+};
 use crate::display::probe_active_displays;
+use crate::embedded_sunshine::{
+    EMBEDDED_SUNSHINE_HTTPS_PORT, EMBEDDED_SUNSHINE_HTTP_PORT, EMBEDDED_SUNSHINE_WEBUI_PORT,
+};
 use crate::ipc_server::DaemonState;
-use crate::sunshine;
+use crate::sunshine::{self, EXTERNAL_SUNSHINE_HTTP_PORT, EXTERNAL_SUNSHINE_WEBUI_PORT};
 
 pub const DEFAULT_GATEWAY_PORT: u16 = 48190;
 const MAX_BURST_BYTES: usize = 4 * 1024 * 1024;
@@ -21,10 +26,16 @@ pub struct HostCapabilities {
     pub allow_remote: bool,
     pub hostname: String,
     pub sunshine_online: bool,
+    #[serde(default = "default_external_http_port")]
+    pub sunshine_http_port: u16,
     pub sunshine_https_port: u16,
     pub recommended_app: String,
     pub used_virtual_display: bool,
     pub display: Option<DisplayReport>,
+}
+
+fn default_external_http_port() -> u16 {
+    EXTERNAL_SUNSHINE_HTTP_PORT
 }
 
 #[derive(Debug, Deserialize)]
@@ -239,7 +250,17 @@ async fn handle_connection(
         };
 
         let display = probe_active_displays().ok();
-        let sunshine_info = sunshine::probe_local_sunshine().await.ok();
+        let embedded_info = sunshine::probe_sunshine(EMBEDDED_SUNSHINE_HTTP_PORT).await.ok();
+        let external_info = if embedded_info.is_none() {
+            sunshine::probe_sunshine(EXTERNAL_SUNSHINE_HTTP_PORT).await.ok()
+        } else {
+            None
+        };
+        let (sunshine_http_port, active_info) = if embedded_info.is_some() {
+            (EMBEDDED_SUNSHINE_HTTP_PORT, embedded_info)
+        } else {
+            (EXTERNAL_SUNSHINE_HTTP_PORT, external_info)
+        };
         let should_virtual = prefer_virtual
             || display
                 .as_ref()
@@ -249,8 +270,16 @@ async fn handle_connection(
         let caps = HostCapabilities {
             allow_remote,
             hostname: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WINDOWS-PC".to_string()),
-            sunshine_online: sunshine_info.is_some(),
-            sunshine_https_port: sunshine_info.as_ref().map(|s| s.https_port).unwrap_or(47984),
+            sunshine_online: active_info.is_some(),
+            sunshine_http_port,
+            sunshine_https_port: active_info
+                .as_ref()
+                .map(|s| s.https_port)
+                .unwrap_or(if sunshine_http_port == EMBEDDED_SUNSHINE_HTTP_PORT {
+                    EMBEDDED_SUNSHINE_HTTPS_PORT
+                } else {
+                    47984
+                }),
             recommended_app: if should_virtual {
                 "Desktop-Virtual".to_string()
             } else {
@@ -281,7 +310,21 @@ async fn handle_connection(
                 .await;
             }
         };
-        let auth = match load_sunshine_auth(&default_sunshine_auth_path()) {
+
+        let use_embedded = sunshine::probe_sunshine(EMBEDDED_SUNSHINE_HTTP_PORT).await.is_ok();
+        let (webui_port, auth_result) = if use_embedded {
+            (
+                EMBEDDED_SUNSHINE_WEBUI_PORT,
+                load_sunshine_auth(&default_embedded_sunshine_auth_path()),
+            )
+        } else {
+            (
+                EXTERNAL_SUNSHINE_WEBUI_PORT,
+                load_sunshine_auth(&default_sunshine_auth_path()),
+            )
+        };
+
+        let auth = match auth_result {
             Ok(Some(a)) => a,
             Ok(None) => {
                 return write_http_json(
@@ -290,7 +333,11 @@ async fn handle_connection(
                     "Precondition Failed",
                     &serde_json::json!({
                         "ok": false,
-                        "error": "Host has not configured local Sunshine/Apollo credentials in Settings"
+                        "error": if use_embedded {
+                            "Embedded Sunshine credentials are still initializing"
+                        } else {
+                            "Host has not configured local Sunshine/Apollo credentials in Settings"
+                        }
                     }),
                 )
                 .await;
@@ -309,13 +356,13 @@ async fn handle_connection(
         let client_name = parsed
             .client_name
             .unwrap_or_else(|| "FreeDesk Client".to_string());
-        return match sunshine::submit_pin(&auth, &parsed.pin, &client_name).await {
+        return match sunshine::submit_pin(webui_port, &auth, &parsed.pin, &client_name).await {
             Ok(()) => {
                 let auth_clone = auth.clone();
                 let name_clone = client_name.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                    sunshine::grant_apollo_client_permissions(&auth_clone, &name_clone).await;
+                    sunshine::grant_apollo_client_permissions(webui_port, &auth_clone, &name_clone).await;
                 });
                 write_http_json(&mut stream, 200, "OK", &serde_json::json!({ "ok": true })).await
             }
@@ -350,8 +397,11 @@ async fn handle_connection(
             let mut guard = state.write().await;
             guard.active_controlled_by = None;
         }
+        if let Ok(Some(auth)) = load_sunshine_auth(&default_embedded_sunshine_auth_path()) {
+            let _ = sunshine::close_active_app(EMBEDDED_SUNSHINE_WEBUI_PORT, &auth).await;
+        }
         if let Ok(Some(auth)) = load_sunshine_auth(&default_sunshine_auth_path()) {
-            let _ = sunshine::close_active_app(&auth).await;
+            let _ = sunshine::close_active_app(EXTERNAL_SUNSHINE_WEBUI_PORT, &auth).await;
         }
         return write_http_json(&mut stream, 200, "OK", &serde_json::json!({ "ok": true })).await;
     }

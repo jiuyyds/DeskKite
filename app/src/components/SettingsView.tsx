@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { LogOut } from "lucide-react";
+import { SUPPORTED_LOCALES, useI18n, type LocaleCode } from "../i18n";
 import { api } from "../tauriApi";
 import type { DaemonStatus } from "../types";
 
@@ -16,6 +17,7 @@ export function SettingsView({
   onStatusChange,
   onLogout,
 }: SettingsViewProps) {
+  const { locale, setLocale, t } = useI18n();
   const [sunshineUser, setSunshineUser] = useState("");
   const [sunshinePass, setSunshinePass] = useState("");
   const [sunshineMsg, setSunshineMsg] = useState<string | null>(null);
@@ -36,33 +38,46 @@ export function SettingsView({
     try {
       await api.configureSunshineAuth(sunshineUser, sunshinePass);
       setSunshinePass("");
-      setSunshineMsg("已使用 Windows DPAPI 加密保存，后续同账号/配对码可自动放行 PIN。");
+      setSunshineMsg(t("savedEncrypted"));
     } catch (err) {
-      setSunshineMsg(`保存失败：${String(err)}`);
+      setSunshineMsg(`${t("saveFailed")}${String(err)}`);
     }
   }
 
   return (
     <div className="settings-page">
-      <h2>设置</h2>
+      <h2>{t("settingsTitle")}</h2>
 
       <section className="settings-group">
-        <h3>常规</h3>
+        <h3>{t("sectionGeneral")}</h3>
         <div className="setting-item">
           <div>
-            <strong>开机自动启动并上线</strong>
-            <p className="muted small">
-              通过 Windows 系统服务运行，电脑停留在锁屏界面时也可远程解锁操作。
-            </p>
+            <strong>{t("languageTitle")}</strong>
+            <p className="muted small">{t("languageDesc")}</p>
           </div>
-          <span className="pill-static">系统服务默认启用</span>
+          <select
+            className="lang-select"
+            value={locale}
+            onChange={(e) => setLocale(e.target.value as LocaleCode)}
+          >
+            {SUPPORTED_LOCALES.map((item) => (
+              <option key={item.code} value={item.code}>
+                {item.label}
+              </option>
+            ))}
+          </select>
         </div>
         <div className="setting-item">
           <div>
-            <strong>保持在线不自动睡眠</strong>
-            <p className="muted small">
-              阻止 Windows 闲置后进入睡眠断网（仍允许关闭显示器省电）。
-            </p>
+            <strong>{t("autoStartTitle")}</strong>
+            <p className="muted small">{t("autoStartDesc")}</p>
+          </div>
+          <span className="pill-static">{t("autoStartBadge")}</span>
+        </div>
+        <div className="setting-item">
+          <div>
+            <strong>{t("keepAwakeTitle")}</strong>
+            <p className="muted small">{t("keepAwakeDesc")}</p>
           </div>
           <input
             type="checkbox"
@@ -73,31 +88,25 @@ export function SettingsView({
       </section>
 
       <section className="settings-group">
-        <h3>显示、音频与网络</h3>
+        <h3>{t("sectionDisplay")}</h3>
         <div className="setting-item">
           <div>
-            <strong>画质与帧率自动适应</strong>
-            <p className="muted small">
-              连前测速 + 控屏中滞后防抖切换（原画 1080p60 → 高清 → 均衡 → 流畅 720p30）。
-            </p>
+            <strong>{t("adaptiveTitle")}</strong>
+            <p className="muted small">{t("adaptiveDesc")}</p>
           </div>
-          <span className="pill-static">自动防卡顿</span>
+          <span className="pill-static">{t("adaptiveBadge")}</span>
         </div>
         <div className="setting-item">
           <div>
-            <strong>关屏自动创建虚拟显示器</strong>
-            <p className="muted small">
-              默认在无物理显示器信号时自动启用虚拟显示器，避免黑屏。
-            </p>
+            <strong>{t("autoVirtualTitle")}</strong>
+            <p className="muted small">{t("autoVirtualDesc")}</p>
           </div>
-          <span className="pill-static">已开启</span>
+          <span className="pill-static">{t("autoVirtualBadge")}</span>
         </div>
         <div className="setting-item">
           <div>
-            <strong>始终强制使用虚拟显示器</strong>
-            <p className="muted small">
-              若某些 HDMI 显示器关闭电源后仍向显卡上报信号，可开启此兜底开关。
-            </p>
+            <strong>{t("forceVirtualTitle")}</strong>
+            <p className="muted small">{t("forceVirtualDesc")}</p>
           </div>
           <input
             type="checkbox"
@@ -107,52 +116,50 @@ export function SettingsView({
         </div>
         <div className="setting-item">
           <div>
-            <strong>音频传输策略</strong>
-            <p className="muted small">远程声音传回控制端，同时被控端本地自动静音。</p>
+            <strong>{t("audioTitle")}</strong>
+            <p className="muted small">{t("audioDesc")}</p>
           </div>
-          <span className="pill-static">远端出声 · 本地静音</span>
+          <span className="pill-static">{t("audioBadge")}</span>
         </div>
       </section>
 
       <section className="settings-group">
-        <h3>本机 Sunshine / Apollo 自动配对凭证</h3>
-        <p className="muted small">
-          保存本机 Sunshine/Apollo Web 控制台账号密码后，当其他设备通过虚拟局域网发起配对时可自动放行 PIN 码，无需人工去浏览器输入。
-        </p>
+        <h3>{t("sectionAdvanced")}</h3>
+        <p className="muted small">{t("advancedDesc")}</p>
         <form onSubmit={handleSaveSunshineAuth} className="sunshine-auth-form">
           <input
             type="text"
-            placeholder="Web UI 用户名"
+            placeholder={t("webUiUser")}
             value={sunshineUser}
             onChange={(e) => setSunshineUser(e.target.value)}
             required
           />
           <input
             type="password"
-            placeholder="Web UI 密码"
+            placeholder={t("webUiPass")}
             value={sunshinePass}
             onChange={(e) => setSunshinePass(e.target.value)}
             required
           />
           <button type="submit" className="btn-secondary">
-            加密保存
+            {t("saveEncrypted")}
           </button>
         </form>
         {sunshineMsg && <div className="alert info">{sunshineMsg}</div>}
       </section>
 
       <section className="settings-group">
-        <h3>账号与安全</h3>
+        <h3>{t("sectionAccount")}</h3>
         <div className="setting-item">
           <div>
-            <strong>当前登录账号</strong>
+            <strong>{t("currentAccount")}</strong>
             <p className="muted small">
-              {status.user?.email} · 云端接口 {apiBaseUrl}
+              {status.user?.email} · {t("cloudEndpoint")} {apiBaseUrl}
             </p>
           </div>
           <button type="button" className="btn-danger" onClick={() => void onLogout()}>
             <LogOut size={15} />
-            退出登录
+            {t("logout")}
           </button>
         </div>
       </section>
