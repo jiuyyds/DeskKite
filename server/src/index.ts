@@ -192,8 +192,11 @@ async function handleSendEmailOtp(request: Request, env: Env): Promise<Response>
     .bind(email)
     .first<{ created_at: number }>();
 
-  if (latest && now - latest.created_at < OTP_COOLDOWN_SECONDS) {
-    const retryAfter = OTP_COOLDOWN_SECONDS - (now - latest.created_at);
+  // Leave a small 2s drift grace window so a client clicking immediately after its 60s timer ends won't hit "Please wait 1s".
+  const effectiveCooldown = Math.max(1, OTP_COOLDOWN_SECONDS - 2);
+  const elapsed = latest ? now - latest.created_at : effectiveCooldown;
+  if (latest && elapsed < effectiveCooldown) {
+    const retryAfter = effectiveCooldown - elapsed;
     return json(
       {
         ok: false,
@@ -211,14 +214,6 @@ async function handleSendEmailOtp(request: Request, env: Env): Promise<Response>
   const codeHash = await sha256Hex(`${email}:${code}:${env.JWT_SECRET}`);
   const otpId = crypto.randomUUID();
   const expiresAt = now + OTP_TTL_SECONDS;
-
-  await env.DB.prepare("DELETE FROM email_otps WHERE email = ?").bind(email).run();
-  await env.DB.prepare(
-    `INSERT INTO email_otps (id, email, code_hash, attempts, expires_at, created_at)
-     VALUES (?, ?, ?, 0, ?, ?)`,
-  )
-    .bind(otpId, email, codeHash, expiresAt, now)
-    .run();
 
   if (env.RESEND_API_KEY) {
     const from = env.MAIL_FROM ?? "FreeDesk <noreply@xiaojiu.men>";
@@ -244,8 +239,26 @@ async function handleSendEmailOtp(request: Request, env: Env): Promise<Response>
     if (!mailRes.ok) {
       const detail = await mailRes.text();
       console.error("Resend email delivery failed:", mailRes.status, detail);
-      return errorJson("MAIL_SEND_FAILED", "Failed to send verification email", 502);
+      let reason = "Failed to send verification email";
+      try {
+        const parsed = JSON.parse(detail) as { message?: string };
+        if (typeof parsed.message === "string" && parsed.message.trim()) {
+          reason = `Failed to send verification email: ${parsed.message.trim()}`;
+        }
+      } catch {
+        // ignore non-JSON body
+      }
+      return errorJson("MAIL_SEND_FAILED", reason, 502);
     }
+
+    await env.DB.prepare("DELETE FROM email_otps WHERE email = ?").bind(email).run();
+    await env.DB.prepare(
+      `INSERT INTO email_otps (id, email, code_hash, attempts, expires_at, created_at)
+       VALUES (?, ?, ?, 0, ?, ?)`,
+    )
+      .bind(otpId, email, codeHash, expiresAt, now)
+      .run();
+
     return json({
       ok: true,
       expires_in: OTP_TTL_SECONDS,
@@ -254,6 +267,14 @@ async function handleSendEmailOtp(request: Request, env: Env): Promise<Response>
   }
 
   if ((env.ENVIRONMENT ?? "production") === "development") {
+    await env.DB.prepare("DELETE FROM email_otps WHERE email = ?").bind(email).run();
+    await env.DB.prepare(
+      `INSERT INTO email_otps (id, email, code_hash, attempts, expires_at, created_at)
+       VALUES (?, ?, ?, 0, ?, ?)`,
+    )
+      .bind(otpId, email, codeHash, expiresAt, now)
+      .run();
+
     return json({
       ok: true,
       expires_in: OTP_TTL_SECONDS,

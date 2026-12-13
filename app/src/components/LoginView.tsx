@@ -25,6 +25,7 @@ export function LoginView({
   const [password, setPassword] = useState("");
   const [deviceName, setDeviceName] = useState(defaultHostname);
   const [rememberAutoOnline, setRememberAutoOnline] = useState(true);
+  const [cooldownUntil, setCooldownUntil] = useState<number | null>(null);
   const [cooldown, setCooldown] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,10 +38,21 @@ export function LoginView({
   }, [defaultHostname, deviceName]);
 
   useEffect(() => {
-    if (cooldown <= 0) return;
-    const t = setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
-    return () => clearTimeout(t);
-  }, [cooldown]);
+    if (!cooldownUntil) {
+      setCooldown(0);
+      return;
+    }
+    const updateRemaining = () => {
+      const rem = Math.max(0, Math.ceil((cooldownUntil - Date.now()) / 1000));
+      setCooldown(rem);
+      if (rem === 0) {
+        setCooldownUntil(null);
+      }
+    };
+    updateRemaining();
+    const timer = setInterval(updateRemaining, 500);
+    return () => clearInterval(timer);
+  }, [cooldownUntil]);
 
   async function handleSendOtp() {
     setError(null);
@@ -52,14 +64,22 @@ export function LoginView({
     setBusy(true);
     try {
       const res = await api.sendEmailOtp(email.trim());
-      setCooldown(res.retry_after || 60);
+      setCooldownUntil(Date.now() + (res.retry_after || 60) * 1000);
       if (res.dev_code) {
         setInfo(`开发模式验证码：${res.dev_code}（10 分钟内有效）`);
       } else {
         setInfo("6 位验证码已发送至你的邮箱，10 分钟内有效");
       }
     } catch (e) {
-      setError(String(e));
+      const msg = String(e);
+      const waitMatch = msg.match(/Please wait\s+(\d+)s/i);
+      if (waitMatch) {
+        const sec = Math.max(1, Number.parseInt(waitMatch[1], 10));
+        setCooldownUntil(Date.now() + sec * 1000);
+        setError(`发送过于频繁，请 ${sec} 秒后再试`);
+      } else {
+        setError(msg);
+      }
     } finally {
       setBusy(false);
     }
