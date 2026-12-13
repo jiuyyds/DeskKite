@@ -1,6 +1,8 @@
 import {
+  constantTimeEqual,
   generateMeshCredentials,
   hashPassword,
+  hexToBytes,
   randomHex,
   sha256Hex,
   signJwt,
@@ -8,11 +10,52 @@ import {
   verifyPassword,
 } from "./crypto";
 import { corsPreflight, errorJson, extractBearerToken, json, readJsonBody } from "./http";
-import type { DeviceRow, Env, JwtPayload, PublicNodeRow, RefreshTokenRow, UserRow } from "./types";
+import type {
+  DeviceRow,
+  EmailOtpRow,
+  Env,
+  JwtPayload,
+  PublicNodeRow,
+  RefreshTokenRow,
+  UserRow,
+} from "./types";
 
 const ACCESS_TOKEN_TTL_SECONDS = 3600; // 1 hour
 const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 3600; // 30 days
+const OTP_TTL_SECONDS = 600; // 10 minutes
+const OTP_COOLDOWN_SECONDS = 60;
+const OTP_MAX_ATTEMPTS = 5;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function generateSixDigitCode(): string {
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  return String(buf[0] % 1_000_000).padStart(6, "0");
+}
+
+async function createUserRecord(env: Env, email: string, password: string): Promise<UserRow> {
+  const userId = crypto.randomUUID();
+  const now = Math.floor(Date.now() / 1000);
+  const { hashHex, saltHex } = await hashPassword(password);
+  const { meshNetworkName, meshNetworkSecret } = generateMeshCredentials(userId);
+
+  await env.DB.prepare(
+    `INSERT INTO users (id, email, password_hash, password_salt, mesh_network_name, mesh_network_secret, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(userId, email, hashHex, saltHex, meshNetworkName, meshNetworkSecret, now)
+    .run();
+
+  return {
+    id: userId,
+    email,
+    password_hash: hashHex,
+    password_salt: saltHex,
+    mesh_network_name: meshNetworkName,
+    mesh_network_secret: meshNetworkSecret,
+    created_at: now,
+  };
+}
 
 function formatUser(user: UserRow) {
   return {
@@ -100,27 +143,7 @@ async function handleRegister(request: Request, env: Env): Promise<Response> {
     return errorJson("EMAIL_EXISTS", "This email is already registered", 409);
   }
 
-  const userId = crypto.randomUUID();
-  const now = Math.floor(Date.now() / 1000);
-  const { hashHex, saltHex } = await hashPassword(password);
-  const { meshNetworkName, meshNetworkSecret } = generateMeshCredentials(userId);
-
-  await env.DB.prepare(
-    `INSERT INTO users (id, email, password_hash, password_salt, mesh_network_name, mesh_network_secret, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(userId, email, hashHex, saltHex, meshNetworkName, meshNetworkSecret, now)
-    .run();
-
-  const user: UserRow = {
-    id: userId,
-    email,
-    password_hash: hashHex,
-    password_salt: saltHex,
-    mesh_network_name: meshNetworkName,
-    mesh_network_secret: meshNetworkSecret,
-    created_at: now,
-  };
+  const user = await createUserRecord(env, email, password);
 
   const session = await issueSession(env, user);
   return json(
@@ -132,6 +155,157 @@ async function handleRegister(request: Request, env: Env): Promise<Response> {
     },
     201,
   );
+}
+
+async function handleSendEmailOtp(request: Request, env: Env): Promise<Response> {
+  const body = await readJsonBody<{ email?: string }>(request);
+  if (!body || typeof body.email !== "string") {
+    return errorJson("INVALID_INPUT", "email is required", 400);
+  }
+  const email = body.email.trim().toLowerCase();
+  if (!EMAIL_REGEX.test(email)) {
+    return errorJson("INVALID_EMAIL", "Please provide a valid email address", 400);
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  const latest = await env.DB.prepare(
+    "SELECT created_at FROM email_otps WHERE email = ? ORDER BY created_at DESC LIMIT 1",
+  )
+    .bind(email)
+    .first<{ created_at: number }>();
+
+  if (latest && now - latest.created_at < OTP_COOLDOWN_SECONDS) {
+    const retryAfter = OTP_COOLDOWN_SECONDS - (now - latest.created_at);
+    return json(
+      {
+        ok: false,
+        error: {
+          code: "RATE_LIMITED",
+          message: `Please wait ${retryAfter}s before requesting another code`,
+          retry_after: retryAfter,
+        },
+      },
+      429,
+    );
+  }
+
+  const code = generateSixDigitCode();
+  const codeHash = await sha256Hex(`${email}:${code}:${env.JWT_SECRET}`);
+  const otpId = crypto.randomUUID();
+  const expiresAt = now + OTP_TTL_SECONDS;
+
+  await env.DB.prepare("DELETE FROM email_otps WHERE email = ?").bind(email).run();
+  await env.DB.prepare(
+    `INSERT INTO email_otps (id, email, code_hash, attempts, expires_at, created_at)
+     VALUES (?, ?, ?, 0, ?, ?)`,
+  )
+    .bind(otpId, email, codeHash, expiresAt, now)
+    .run();
+
+  if (env.RESEND_API_KEY) {
+    const from = env.MAIL_FROM ?? "FreeDesk <noreply@xiaojiu.men>";
+    const mailRes = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.RESEND_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from,
+        to: [email],
+        subject: `FreeDesk 登录验证码：${code}`,
+        text: `你的 FreeDesk 登录验证码是：${code}，10 分钟内有效。如非本人操作请忽略。`,
+        html: `<div style="font-family:sans-serif;line-height:1.6;color:#111827">
+  <h2 style="margin:0 0 12px">FreeDesk 登录验证码</h2>
+  <p style="margin:0 0 16px">你正在登录 FreeDesk，请在客户端输入以下 6 位验证码（10 分钟内有效）：</p>
+  <div style="font-size:28px;font-weight:700;letter-spacing:6px;padding:12px 18px;background:#f3f4f6;border-radius:8px;display:inline-block">${code}</div>
+  <p style="margin:16px 0 0;color:#6b7280;font-size:12px">如非本人操作，请忽略此邮件。</p>
+</div>`,
+      }),
+    });
+    if (!mailRes.ok) {
+      const detail = await mailRes.text();
+      console.error("Resend email delivery failed:", mailRes.status, detail);
+      return errorJson("MAIL_SEND_FAILED", "Failed to send verification email", 502);
+    }
+    return json({
+      ok: true,
+      expires_in: OTP_TTL_SECONDS,
+      retry_after: OTP_COOLDOWN_SECONDS,
+    });
+  }
+
+  if ((env.ENVIRONMENT ?? "production") === "development") {
+    return json({
+      ok: true,
+      expires_in: OTP_TTL_SECONDS,
+      retry_after: OTP_COOLDOWN_SECONDS,
+      dev_code: code,
+    });
+  }
+
+  return errorJson("MAIL_NOT_CONFIGURED", "邮件服务尚未配置 RESEND_API_KEY", 503);
+}
+
+async function handleVerifyEmailOtp(request: Request, env: Env): Promise<Response> {
+  const body = await readJsonBody<{ email?: string; code?: string; device_id?: string }>(request);
+  if (!body || typeof body.email !== "string" || typeof body.code !== "string") {
+    return errorJson("INVALID_INPUT", "email and code are required", 400);
+  }
+  const email = body.email.trim().toLowerCase();
+  const code = body.code.trim();
+  if (!EMAIL_REGEX.test(email) || !/^\d{6}$/.test(code)) {
+    return errorJson("INVALID_OTP", "Invalid email or 6-digit verification code", 400);
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  const record = await env.DB.prepare(
+    "SELECT * FROM email_otps WHERE email = ? ORDER BY created_at DESC LIMIT 1",
+  )
+    .bind(email)
+    .first<EmailOtpRow>();
+
+  if (!record || record.expires_at <= now) {
+    if (record) {
+      await env.DB.prepare("DELETE FROM email_otps WHERE id = ?").bind(record.id).run();
+    }
+    return errorJson("INVALID_OTP", "Verification code is invalid or expired", 401);
+  }
+
+  if (record.attempts >= OTP_MAX_ATTEMPTS) {
+    await env.DB.prepare("DELETE FROM email_otps WHERE id = ?").bind(record.id).run();
+    return errorJson("OTP_TOO_MANY_ATTEMPTS", "Too many failed attempts; please request a new code", 429);
+  }
+
+  const candidateHash = await sha256Hex(`${email}:${code}:${env.JWT_SECRET}`);
+  const matched = constantTimeEqual(hexToBytes(candidateHash), hexToBytes(record.code_hash));
+  if (!matched) {
+    await env.DB.prepare("UPDATE email_otps SET attempts = attempts + 1 WHERE id = ?")
+      .bind(record.id)
+      .run();
+    return errorJson("INVALID_OTP", "Verification code is incorrect", 401);
+  }
+
+  await env.DB.prepare("DELETE FROM email_otps WHERE email = ?").bind(email).run();
+
+  let user = await env.DB.prepare("SELECT * FROM users WHERE email = ?")
+    .bind(email)
+    .first<UserRow>();
+  if (!user) {
+    user = await createUserRecord(env, email, randomHex(32));
+  }
+
+  const session = await issueSession(
+    env,
+    user,
+    typeof body.device_id === "string" ? body.device_id : null,
+  );
+  return json({
+    ok: true,
+    ...session,
+    user: formatUser(user),
+    mesh: formatMesh(user),
+  });
 }
 
 async function handleLogin(request: Request, env: Env): Promise<Response> {
@@ -491,6 +665,12 @@ export default {
       }
       if (method === "POST" && path === "/api/auth/login") {
         return await handleLogin(request, env);
+      }
+      if (method === "POST" && path === "/api/auth/otp/send") {
+        return await handleSendEmailOtp(request, env);
+      }
+      if (method === "POST" && path === "/api/auth/otp/verify") {
+        return await handleVerifyEmailOtp(request, env);
       }
       if (method === "POST" && path === "/api/auth/refresh") {
         return await handleRefresh(request, env);

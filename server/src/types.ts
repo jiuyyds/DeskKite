@@ -2,6 +2,8 @@ export interface Env {
   DB: D1Database;
   JWT_SECRET: string;
   ENVIRONMENT?: string;
+  RESEND_API_KEY?: string;
+  MAIL_FROM?: string;
 }
 
 export interface UserRow {
@@ -33,6 +35,15 @@ export interface RefreshTokenRow {
   user_id: string;
   device_id: string | null;
   token_hash: string;
+  expires_at: number;
+  created_at: number;
+}
+
+export interface EmailOtpRow {
+  id: string;
+  email: string;
+  code_hash: string;
+  attempts: number;
   expires_at: number;
   created_at: number;
 }

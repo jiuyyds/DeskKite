@@ -227,6 +227,45 @@ async function main() {
   });
   assert.equal(afterLogout.status, 401);
 
+  // 11. Email OTP flow (dev_code returned in development mode)
+  if (health.json.environment === "development") {
+    const emailOtp = `otp-${suffix}@example.com`;
+    const otpSend = await req("/api/auth/otp/send", {
+      method: "POST",
+      body: { email: emailOtp },
+    });
+    assert.equal(otpSend.status, 200);
+    assert.match(otpSend.json.dev_code, /^\d{6}$/);
+
+    // Immediate resend must be rate-limited (429)
+    const otpRateLimit = await req("/api/auth/otp/send", {
+      method: "POST",
+      body: { email: emailOtp },
+    });
+    assert.equal(otpRateLimit.status, 429);
+
+    // Wrong code rejected with 401
+    const badOtp = otpSend.json.dev_code === "000000" ? "111111" : "000000";
+    const otpWrong = await req("/api/auth/otp/verify", {
+      method: "POST",
+      body: { email: emailOtp, code: badOtp },
+    });
+    assert.equal(otpWrong.status, 401);
+
+    // Correct code auto-registers user and issues valid session
+    const otpVerify = await req("/api/auth/otp/verify", {
+      method: "POST",
+      body: { email: emailOtp, code: otpSend.json.dev_code },
+    });
+    assert.equal(otpVerify.status, 200);
+    assert.ok(otpVerify.json.access_token);
+    assert.ok(otpVerify.json.mesh.network_name.startsWith("freedesk-"));
+
+    const meOtp = await req("/api/me", { token: otpVerify.json.access_token });
+    assert.equal(meOtp.status, 200);
+    assert.equal(meOtp.json.user.email, emailOtp);
+  }
+
   console.log("ALL API INTEGRATION TESTS PASSED.");
 }
 

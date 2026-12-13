@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use freedesk_core::api::{ApiClient, PatchDeviceRequest, RegisterDeviceRequest};
+use freedesk_core::api::{ApiClient, AuthSessionResponse, PatchDeviceRequest, RegisterDeviceRequest};
 use freedesk_core::ipc::{DaemonStatus, IpcRequest, IpcResponse, MeshPeerStatus};
 use freedesk_core::NAMED_PIPE_PATH;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -100,6 +100,61 @@ pub async fn run_named_pipe_server(state: Arc<RwLock<DaemonState>>) -> Result<()
     }
 }
 
+async fn complete_auth_session(
+    state: &Arc<RwLock<DaemonState>>,
+    api: ApiClient,
+    auth: AuthSessionResponse,
+    device_id: String,
+    device_name: String,
+    hostname: String,
+) -> IpcResponse {
+    if let Err(e) = api
+        .register_device(
+            &auth.access_token,
+            &RegisterDeviceRequest {
+                id: Some(device_id.clone()),
+                device_name: device_name.clone(),
+                hostname,
+                os: "windows".to_string(),
+                device_pubkey: None,
+                virtual_ip: None,
+                allow_remote: true,
+                prefer_virtual_display: false,
+            },
+        )
+        .await
+    {
+        return IpcResponse::Error {
+            code: "DEVICE_REGISTER_FAILED".to_string(),
+            message: e.to_string(),
+        };
+    }
+
+    let stored = StoredSession {
+        email: auth.user.email.clone(),
+        user_id: auth.user.id.clone(),
+        device_id,
+        device_name,
+        refresh_token: auth.refresh_token,
+        mesh: auth.mesh,
+        allow_remote: true,
+        keep_awake: true,
+        prefer_virtual_display: false,
+    };
+
+    if let Err(e) = save_session(&default_session_path(), &stored) {
+        warn!("failed to persist DPAPI session: {e}");
+    }
+    set_keep_awake(true);
+
+    let mut guard = state.write().await;
+    guard.access_token = Some(auth.access_token);
+    guard.session = Some(stored);
+    IpcResponse::Status {
+        status: guard.to_status(),
+    }
+}
+
 async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> IpcResponse {
     match req {
         IpcRequest::Ping => IpcResponse::Pong,
@@ -116,6 +171,60 @@ async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> Ip
                 message,
             },
         },
+        IpcRequest::SendEmailOtp { email } => {
+            let api = { state.read().await.api.clone() };
+            match api.send_email_otp(&email).await {
+                Ok(resp) => IpcResponse::OtpSent {
+                    expires_in: resp.expires_in,
+                    retry_after: resp.retry_after,
+                    dev_code: resp.dev_code,
+                },
+                Err(e) => IpcResponse::Error {
+                    code: "OTP_SEND_FAILED".to_string(),
+                    message: e.to_string(),
+                },
+            }
+        }
+        IpcRequest::LoginWithOtp {
+            email,
+            code,
+            device_name,
+        } => {
+            let api = { state.read().await.api.clone() };
+            let hostname = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WINDOWS-PC".into());
+            let dev_name = device_name
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| hostname.clone());
+            let device_id = uuid::Uuid::new_v4().to_string();
+
+            match api.verify_email_otp(&email, &code, Some(&device_id)).await {
+                Ok(auth) => complete_auth_session(state, api, auth, device_id, dev_name, hostname).await,
+                Err(e) => IpcResponse::Error {
+                    code: "OTP_VERIFY_FAILED".to_string(),
+                    message: e.to_string(),
+                },
+            }
+        }
+        IpcRequest::Register {
+            email,
+            password,
+            device_name,
+        } => {
+            let api = { state.read().await.api.clone() };
+            let hostname = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WINDOWS-PC".into());
+            let dev_name = device_name
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| hostname.clone());
+            let device_id = uuid::Uuid::new_v4().to_string();
+
+            match api.register(&email, &password).await {
+                Ok(auth) => complete_auth_session(state, api, auth, device_id, dev_name, hostname).await,
+                Err(e) => IpcResponse::Error {
+                    code: "REGISTER_FAILED".to_string(),
+                    message: e.to_string(),
+                },
+            }
+        }
         IpcRequest::Login {
             email,
             password,
@@ -123,63 +232,17 @@ async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> Ip
         } => {
             let api = { state.read().await.api.clone() };
             let hostname = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WINDOWS-PC".into());
-            let dev_name = device_name.unwrap_or_else(|| hostname.clone());
+            let dev_name = device_name
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| hostname.clone());
             let device_id = uuid::Uuid::new_v4().to_string();
 
-            let auth = match api.login(&email, &password, Some(&device_id)).await {
-                Ok(a) => a,
-                Err(e) => {
-                    return IpcResponse::Error {
-                        code: "LOGIN_FAILED".to_string(),
-                        message: e.to_string(),
-                    };
-                }
-            };
-
-            if let Err(e) = api
-                .register_device(
-                    &auth.access_token,
-                    &RegisterDeviceRequest {
-                        id: Some(device_id.clone()),
-                        device_name: dev_name.clone(),
-                        hostname,
-                        os: "windows".to_string(),
-                        device_pubkey: None,
-                        virtual_ip: None,
-                        allow_remote: true,
-                        prefer_virtual_display: false,
-                    },
-                )
-                .await
-            {
-                return IpcResponse::Error {
-                    code: "DEVICE_REGISTER_FAILED".to_string(),
+            match api.login(&email, &password, Some(&device_id)).await {
+                Ok(auth) => complete_auth_session(state, api, auth, device_id, dev_name, hostname).await,
+                Err(e) => IpcResponse::Error {
+                    code: "LOGIN_FAILED".to_string(),
                     message: e.to_string(),
-                };
-            }
-
-            let stored = StoredSession {
-                email: auth.user.email.clone(),
-                user_id: auth.user.id.clone(),
-                device_id,
-                device_name: dev_name,
-                refresh_token: auth.refresh_token,
-                mesh: auth.mesh,
-                allow_remote: true,
-                keep_awake: true,
-                prefer_virtual_display: false,
-            };
-
-            if let Err(e) = save_session(&default_session_path(), &stored) {
-                warn!("failed to persist DPAPI session: {e}");
-            }
-            set_keep_awake(true);
-
-            let mut guard = state.write().await;
-            guard.access_token = Some(auth.access_token);
-            guard.session = Some(stored);
-            IpcResponse::Status {
-                status: guard.to_status(),
+                },
             }
         }
         IpcRequest::Logout => {
@@ -214,6 +277,57 @@ async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> Ip
                 Ok(devices) => IpcResponse::Devices { devices },
                 Err(e) => IpcResponse::Error {
                     code: "LIST_DEVICES_FAILED".to_string(),
+                    message: e.to_string(),
+                },
+            }
+        }
+        IpcRequest::RenameDevice {
+            device_id,
+            device_name,
+        } => {
+            let (api, token) = {
+                let guard = state.read().await;
+                (guard.api.clone(), guard.access_token.clone())
+            };
+            let Some(token) = token else {
+                return IpcResponse::Error {
+                    code: "UNAUTHORIZED".to_string(),
+                    message: "Not logged in".to_string(),
+                };
+            };
+            match api
+                .patch_device(
+                    &token,
+                    &device_id,
+                    &PatchDeviceRequest {
+                        device_name: Some(device_name),
+                        ..Default::default()
+                    },
+                )
+                .await
+            {
+                Ok(_) => IpcResponse::Ok,
+                Err(e) => IpcResponse::Error {
+                    code: "RENAME_DEVICE_FAILED".to_string(),
+                    message: e.to_string(),
+                },
+            }
+        }
+        IpcRequest::DeleteDevice { device_id } => {
+            let (api, token) = {
+                let guard = state.read().await;
+                (guard.api.clone(), guard.access_token.clone())
+            };
+            let Some(token) = token else {
+                return IpcResponse::Error {
+                    code: "UNAUTHORIZED".to_string(),
+                    message: "Not logged in".to_string(),
+                };
+            };
+            match api.delete_device(&token, &device_id).await {
+                Ok(_) => IpcResponse::Ok,
+                Err(e) => IpcResponse::Error {
+                    code: "DELETE_DEVICE_FAILED".to_string(),
                     message: e.to_string(),
                 },
             }

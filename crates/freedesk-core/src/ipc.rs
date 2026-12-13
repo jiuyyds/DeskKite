@@ -53,6 +53,19 @@ pub enum IpcRequest {
     Ping,
     GetStatus,
     GetDisplayStatus,
+    SendEmailOtp {
+        email: String,
+    },
+    LoginWithOtp {
+        email: String,
+        code: String,
+        device_name: Option<String>,
+    },
+    Register {
+        email: String,
+        password: String,
+        device_name: Option<String>,
+    },
     Login {
         email: String,
         password: String,
@@ -60,6 +73,13 @@ pub enum IpcRequest {
     },
     Logout,
     ListDevices,
+    RenameDevice {
+        device_id: String,
+        device_name: String,
+    },
+    DeleteDevice {
+        device_id: String,
+    },
     SetAllowRemote {
         allow: bool,
     },
@@ -76,6 +96,11 @@ pub enum IpcRequest {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IpcResponse {
     Pong,
+    OtpSent {
+        expires_in: i64,
+        retry_after: i64,
+        dev_code: Option<String>,
+    },
     Status {
         status: DaemonStatus,
     },

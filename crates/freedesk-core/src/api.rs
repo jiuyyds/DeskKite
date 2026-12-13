@@ -106,6 +106,14 @@ pub struct HeartbeatResponse {
     pub last_seen_at: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OtpSendResponse {
+    pub ok: bool,
+    pub expires_in: i64,
+    pub retry_after: i64,
+    pub dev_code: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 struct ApiErrorEnvelope {
     error: Option<ApiErrorBody>,
@@ -215,6 +223,35 @@ impl ApiClient {
         Self::parse_json(res).await
     }
 
+    pub async fn send_email_otp(&self, email: &str) -> Result<OtpSendResponse, ApiError> {
+        let res = self
+            .http
+            .post(format!("{}/api/auth/otp/send", self.base_url))
+            .json(&serde_json::json!({ "email": email }))
+            .send()
+            .await?;
+        Self::parse_json(res).await
+    }
+
+    pub async fn verify_email_otp(
+        &self,
+        email: &str,
+        code: &str,
+        device_id: Option<&str>,
+    ) -> Result<AuthSessionResponse, ApiError> {
+        let res = self
+            .http
+            .post(format!("{}/api/auth/otp/verify", self.base_url))
+            .json(&serde_json::json!({
+                "email": email,
+                "code": code,
+                "device_id": device_id,
+            }))
+            .send()
+            .await?;
+        Self::parse_json(res).await
+    }
+
     pub async fn refresh(&self, refresh_token: &str) -> Result<AuthSessionResponse, ApiError> {
         let res = self
             .http
@@ -289,6 +326,17 @@ impl ApiClient {
             .await?;
         let env: DeviceEnvelope = Self::parse_json(res).await?;
         Ok(env.device)
+    }
+
+    pub async fn delete_device(&self, access_token: &str, device_id: &str) -> Result<(), ApiError> {
+        let res = self
+            .http
+            .delete(format!("{}/api/devices/{}", self.base_url, device_id))
+            .bearer_auth(access_token)
+            .send()
+            .await?;
+        let _: serde_json::Value = Self::parse_json(res).await?;
+        Ok(())
     }
 
     pub async fn heartbeat(

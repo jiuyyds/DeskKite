@@ -1,0 +1,621 @@
+mod pipe_client;
+
+use std::sync::Arc;
+
+use freedesk_core::api::{
+    ApiClient, AuthSessionResponse, DeviceRecord, PatchDeviceRequest, RegisterDeviceRequest,
+    UserInfo,
+};
+use freedesk_core::ipc::{DaemonStatus, DisplayReport, IpcRequest, IpcResponse};
+use freedesk_core::DEFAULT_API_BASE_URL;
+use serde::Serialize;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tokio::sync::RwLock;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppBootstrapState {
+    pub daemon_connected: bool,
+    pub api_base_url: String,
+    pub hostname: String,
+    pub status: DaemonStatus,
+    pub display: Option<DisplayReport>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OtpSentResult {
+    pub expires_in: i64,
+    pub retry_after: i64,
+    pub dev_code: Option<String>,
+}
+
+struct FallbackSession {
+    access_token: String,
+    refresh_token: String,
+    user: UserInfo,
+    device_id: String,
+    allow_remote: bool,
+    keep_awake: bool,
+    prefer_virtual_display: bool,
+}
+
+pub struct AppState {
+    api: ApiClient,
+    fallback: Arc<RwLock<Option<FallbackSession>>>,
+}
+
+impl AppState {
+    fn new() -> Self {
+        let base = std::env::var("FREEDESK_API_URL")
+            .unwrap_or_else(|_| DEFAULT_API_BASE_URL.to_string());
+        Self {
+            api: ApiClient::new(base),
+            fallback: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    async fn fallback_status(&self) -> DaemonStatus {
+        let guard = self.fallback.read().await;
+        match &*guard {
+            Some(s) => DaemonStatus {
+                logged_in: true,
+                user: Some(s.user.clone()),
+                device_id: Some(s.device_id.clone()),
+                virtual_ip: None,
+                allow_remote: s.allow_remote,
+                keep_awake: s.keep_awake,
+                prefer_virtual_display: s.prefer_virtual_display,
+                active_controlled_by: None,
+                mesh_peers: Vec::new(),
+            },
+            None => DaemonStatus {
+                logged_in: false,
+                user: None,
+                device_id: None,
+                virtual_ip: None,
+                allow_remote: true,
+                keep_awake: true,
+                prefer_virtual_display: false,
+                active_controlled_by: None,
+                mesh_peers: Vec::new(),
+            },
+        }
+    }
+
+    async fn save_fallback_auth(
+        &self,
+        auth: AuthSessionResponse,
+        device_id: String,
+        device_name: String,
+        hostname: String,
+    ) -> Result<DaemonStatus, String> {
+        self.api
+            .register_device(
+                &auth.access_token,
+                &RegisterDeviceRequest {
+                    id: Some(device_id.clone()),
+                    device_name,
+                    hostname,
+                    os: "windows".to_string(),
+                    device_pubkey: None,
+                    virtual_ip: None,
+                    allow_remote: true,
+                    prefer_virtual_display: false,
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let mut guard = self.fallback.write().await;
+        *guard = Some(FallbackSession {
+            access_token: auth.access_token,
+            refresh_token: auth.refresh_token,
+            user: auth.user,
+            device_id,
+            allow_remote: true,
+            keep_awake: true,
+            prefer_virtual_display: false,
+        });
+        drop(guard);
+        Ok(self.fallback_status().await)
+    }
+}
+
+fn local_hostname() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WINDOWS-PC".to_string())
+}
+
+fn url_encode_component(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{:02X}", b),
+        })
+        .collect()
+}
+
+#[tauri::command]
+async fn get_bootstrap(state: State<'_, AppState>) -> Result<AppBootstrapState, String> {
+    let hostname = local_hostname();
+    let api_base_url = state.api.base_url().to_string();
+
+    if let Ok(IpcResponse::Status { status }) = pipe_client::send_request(&IpcRequest::GetStatus).await
+    {
+        let display = match pipe_client::send_request(&IpcRequest::GetDisplayStatus).await {
+            Ok(IpcResponse::DisplayStatus { report }) => Some(report),
+            _ => None,
+        };
+        return Ok(AppBootstrapState {
+            daemon_connected: true,
+            api_base_url,
+            hostname,
+            status,
+            display,
+        });
+    }
+
+    Ok(AppBootstrapState {
+        daemon_connected: false,
+        api_base_url,
+        hostname,
+        status: state.fallback_status().await,
+        display: None,
+    })
+}
+
+#[tauri::command]
+async fn send_email_otp(email: String, state: State<'_, AppState>) -> Result<OtpSentResult, String> {
+    match pipe_client::send_request(&IpcRequest::SendEmailOtp {
+        email: email.clone(),
+    })
+    .await
+    {
+        Ok(IpcResponse::OtpSent {
+            expires_in,
+            retry_after,
+            dev_code,
+        }) => {
+            return Ok(OtpSentResult {
+                expires_in,
+                retry_after,
+                dev_code,
+            });
+        }
+        Ok(IpcResponse::Error { message, .. }) => return Err(message),
+        _ => {}
+    }
+
+    let res = state
+        .api
+        .send_email_otp(&email)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(OtpSentResult {
+        expires_in: res.expires_in,
+        retry_after: res.retry_after,
+        dev_code: res.dev_code,
+    })
+}
+
+#[tauri::command]
+async fn login_with_otp(
+    email: String,
+    code: String,
+    device_name: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<DaemonStatus, String> {
+    match pipe_client::send_request(&IpcRequest::LoginWithOtp {
+        email: email.clone(),
+        code: code.clone(),
+        device_name: device_name.clone(),
+    })
+    .await
+    {
+        Ok(IpcResponse::Status { status }) => return Ok(status),
+        Ok(IpcResponse::Error { message, .. }) => return Err(message),
+        _ => {}
+    }
+
+    let hostname = local_hostname();
+    let dev_name = device_name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| hostname.clone());
+    let device_id = uuid::Uuid::new_v4().to_string();
+    let auth = state
+        .api
+        .verify_email_otp(&email, &code, Some(&device_id))
+        .await
+        .map_err(|e| e.to_string())?;
+    state
+        .save_fallback_auth(auth, device_id, dev_name, hostname)
+        .await
+}
+
+#[tauri::command]
+async fn login_with_password(
+    email: String,
+    password: String,
+    device_name: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<DaemonStatus, String> {
+    match pipe_client::send_request(&IpcRequest::Login {
+        email: email.clone(),
+        password: password.clone(),
+        device_name: device_name.clone(),
+    })
+    .await
+    {
+        Ok(IpcResponse::Status { status }) => return Ok(status),
+        Ok(IpcResponse::Error { message, .. }) => return Err(message),
+        _ => {}
+    }
+
+    let hostname = local_hostname();
+    let dev_name = device_name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| hostname.clone());
+    let device_id = uuid::Uuid::new_v4().to_string();
+    let auth = state
+        .api
+        .login(&email, &password, Some(&device_id))
+        .await
+        .map_err(|e| e.to_string())?;
+    state
+        .save_fallback_auth(auth, device_id, dev_name, hostname)
+        .await
+}
+
+#[tauri::command]
+async fn register_with_password(
+    email: String,
+    password: String,
+    device_name: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<DaemonStatus, String> {
+    match pipe_client::send_request(&IpcRequest::Register {
+        email: email.clone(),
+        password: password.clone(),
+        device_name: device_name.clone(),
+    })
+    .await
+    {
+        Ok(IpcResponse::Status { status }) => return Ok(status),
+        Ok(IpcResponse::Error { message, .. }) => return Err(message),
+        _ => {}
+    }
+
+    let hostname = local_hostname();
+    let dev_name = device_name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| hostname.clone());
+    let device_id = uuid::Uuid::new_v4().to_string();
+    let auth = state
+        .api
+        .register(&email, &password)
+        .await
+        .map_err(|e| e.to_string())?;
+    state
+        .save_fallback_auth(auth, device_id, dev_name, hostname)
+        .await
+}
+
+#[tauri::command]
+async fn logout(state: State<'_, AppState>) -> Result<(), String> {
+    if let Ok(IpcResponse::Ok) = pipe_client::send_request(&IpcRequest::Logout).await {
+        return Ok(());
+    }
+    let rt = {
+        let mut guard = state.fallback.write().await;
+        let tok = guard.as_ref().map(|s| s.refresh_token.clone());
+        *guard = None;
+        tok
+    };
+    if let Some(tok) = rt {
+        let _ = state.api.logout(&tok).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn list_devices(state: State<'_, AppState>) -> Result<Vec<DeviceRecord>, String> {
+    match pipe_client::send_request(&IpcRequest::ListDevices).await {
+        Ok(IpcResponse::Devices { devices }) => return Ok(devices),
+        Ok(IpcResponse::Error { message, .. }) => return Err(message),
+        _ => {}
+    }
+
+    let token = {
+        let guard = state.fallback.read().await;
+        guard
+            .as_ref()
+            .map(|s| s.access_token.clone())
+            .ok_or_else(|| "Not logged in".to_string())?
+    };
+    state
+        .api
+        .list_devices(&token)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn rename_device(
+    device_id: String,
+    device_name: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    match pipe_client::send_request(&IpcRequest::RenameDevice {
+        device_id: device_id.clone(),
+        device_name: device_name.clone(),
+    })
+    .await
+    {
+        Ok(IpcResponse::Ok) => return Ok(()),
+        Ok(IpcResponse::Error { message, .. }) => return Err(message),
+        _ => {}
+    }
+
+    let token = {
+        let guard = state.fallback.read().await;
+        guard
+            .as_ref()
+            .map(|s| s.access_token.clone())
+            .ok_or_else(|| "Not logged in".to_string())?
+    };
+    state
+        .api
+        .patch_device(
+            &token,
+            &device_id,
+            &PatchDeviceRequest {
+                device_name: Some(device_name),
+                ..Default::default()
+            },
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_device(device_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    match pipe_client::send_request(&IpcRequest::DeleteDevice {
+        device_id: device_id.clone(),
+    })
+    .await
+    {
+        Ok(IpcResponse::Ok) => return Ok(()),
+        Ok(IpcResponse::Error { message, .. }) => return Err(message),
+        _ => {}
+    }
+
+    let token = {
+        let guard = state.fallback.read().await;
+        guard
+            .as_ref()
+            .map(|s| s.access_token.clone())
+            .ok_or_else(|| "Not logged in".to_string())?
+    };
+    state
+        .api
+        .delete_device(&token, &device_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_allow_remote(allow: bool, state: State<'_, AppState>) -> Result<(), String> {
+    if let Ok(IpcResponse::Ok) =
+        pipe_client::send_request(&IpcRequest::SetAllowRemote { allow }).await
+    {
+        return Ok(());
+    }
+    let (token, dev_id) = {
+        let mut guard = state.fallback.write().await;
+        let Some(ref mut s) = *guard else {
+            return Err("Not logged in".to_string());
+        };
+        s.allow_remote = allow;
+        (s.access_token.clone(), s.device_id.clone())
+    };
+    let _ = state
+        .api
+        .patch_device(
+            &token,
+            &dev_id,
+            &PatchDeviceRequest {
+                allow_remote: Some(allow),
+                ..Default::default()
+            },
+        )
+        .await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_keep_awake(enabled: bool, state: State<'_, AppState>) -> Result<(), String> {
+    if let Ok(IpcResponse::Ok) =
+        pipe_client::send_request(&IpcRequest::SetKeepAwake { enabled }).await
+    {
+        return Ok(());
+    }
+    let mut guard = state.fallback.write().await;
+    if let Some(ref mut s) = *guard {
+        s.keep_awake = enabled;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_prefer_virtual_display(
+    prefer: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if let Ok(IpcResponse::Ok) =
+        pipe_client::send_request(&IpcRequest::SetPreferVirtualDisplay { prefer }).await
+    {
+        return Ok(());
+    }
+    let (token, dev_id) = {
+        let mut guard = state.fallback.write().await;
+        let Some(ref mut s) = *guard else {
+            return Err("Not logged in".to_string());
+        };
+        s.prefer_virtual_display = prefer;
+        (s.access_token.clone(), s.device_id.clone())
+    };
+    let _ = state
+        .api
+        .patch_device(
+            &token,
+            &dev_id,
+            &PatchDeviceRequest {
+                prefer_virtual_display: Some(prefer),
+                ..Default::default()
+            },
+        )
+        .await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_display_status() -> Result<DisplayReport, String> {
+    match pipe_client::send_request(&IpcRequest::GetDisplayStatus).await? {
+        IpcResponse::DisplayStatus { report } => Ok(report),
+        IpcResponse::Error { message, .. } => Err(message),
+        _ => Err("Unexpected display status response".to_string()),
+    }
+}
+
+#[tauri::command]
+async fn disconnect_session() -> Result<(), String> {
+    let _ = pipe_client::send_request(&IpcRequest::DisconnectSession).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_control_toolbar(app: AppHandle, target_name: String) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("toolbar") {
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+    let url = format!("index.html#toolbar?target={}", url_encode_component(&target_name));
+    WebviewWindowBuilder::new(&app, "toolbar", WebviewUrl::App(url.into()))
+        .title("FreeDesk 工具条")
+        .inner_size(520.0, 44.0)
+        .decorations(false)
+        .always_on_top(true)
+        .resizable(false)
+        .skip_taskbar(true)
+        .center()
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_controlled_notice(app: AppHandle, controller_name: String) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("controlled-notice") {
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+    let url = format!(
+        "index.html#controlled-notice?controller={}",
+        url_encode_component(&controller_name)
+    );
+    WebviewWindowBuilder::new(&app, "controlled-notice", WebviewUrl::App(url.into()))
+        .title("FreeDesk 被控提示")
+        .inner_size(400.0, 46.0)
+        .decorations(false)
+        .always_on_top(true)
+        .resizable(false)
+        .skip_taskbar(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn close_current_window(window: tauri::Window) -> Result<(), String> {
+    window.close().map_err(|e| e.to_string())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(AppState::new())
+        .setup(|app| {
+            let show_item = MenuItem::with_id(app, "show", "打开 FreeDesk", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("FreeDesk")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        if let Some(w) = tray.app_handle().get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _tray = tray_builder.build(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_bootstrap,
+            send_email_otp,
+            login_with_otp,
+            login_with_password,
+            register_with_password,
+            logout,
+            list_devices,
+            rename_device,
+            delete_device,
+            set_allow_remote,
+            set_keep_awake,
+            set_prefer_virtual_display,
+            get_display_status,
+            disconnect_session,
+            open_control_toolbar,
+            open_controlled_notice,
+            close_current_window,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running FreeDesk application");
+}
