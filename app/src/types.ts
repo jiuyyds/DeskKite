@@ -22,6 +22,7 @@ export interface DaemonStatus {
   keep_awake: boolean;
   prefer_virtual_display: boolean;
   active_controlled_by: string | null;
+  active_controlling?: string | null;
   mesh_peers: MeshPeerStatus[];
 }
 

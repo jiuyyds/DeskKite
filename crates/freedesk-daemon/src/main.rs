@@ -210,6 +210,7 @@ async fn run_daemon_loop(
         access_token,
         virtual_ip: None,
         active_controlled_by: None,
+        active_controlling: None,
         mesh_peers: Vec::new(),
         active_mesh_secret: None,
         easytier_error: None,

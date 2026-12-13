@@ -58,6 +58,14 @@ export const api = {
       measuredMbps: params.measuredMbps,
       measuredRttMs: params.measuredRttMs,
     }),
+  fitViewerWindow: (contentWidth: number, contentHeight: number, chromeHeight: number) =>
+    invoke<"native" | "fullscreen">("fit_viewer_window", {
+      contentWidth,
+      contentHeight,
+      chromeHeight,
+    }),
+  setViewerFullscreen: (fullscreen: boolean) =>
+    invoke<void>("set_viewer_fullscreen", { fullscreen }),
   sendEmailOtp: (email: string) => invoke<OtpSentResult>("send_email_otp", { email }),
   loginWithOtp: (email: string, code: string, deviceName: string | null) =>
     invoke<DaemonStatus>("login_with_otp", { email, code, deviceName }),

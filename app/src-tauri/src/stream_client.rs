@@ -19,6 +19,8 @@ pub struct HostCapabilities {
     pub recommended_app: String,
     pub used_virtual_display: bool,
     pub display: Option<DisplayReport>,
+    #[serde(default)]
+    pub controlling_other: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -53,6 +55,11 @@ pub async fn prepare_native_stream(
     }
     if !caps.native_stream_online {
         return Err("对方 FreeDesk 桌面采集服务正在初始化，请稍候 2 秒再试".to_string());
+    }
+    if let Some(other) = caps.controlling_other.as_deref() {
+        return Err(format!(
+            "对方正在远程控制「{other}」，控制他人期间不能被控制"
+        ));
     }
 
     let is_p2p = peers

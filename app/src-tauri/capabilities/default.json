@@ -5,7 +5,8 @@
   "windows": [
     "main",
     "toolbar",
-    "controlled-notice"
+    "controlled-notice",
+    "viewer"
   ],
   "permissions": [
     "core:default",

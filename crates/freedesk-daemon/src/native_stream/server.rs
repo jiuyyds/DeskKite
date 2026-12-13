@@ -217,9 +217,15 @@ async fn verify_secret_with_gateway(secret: &str, controller_name: &str) -> Resu
         .map_err(|e| format!("verify-secret request failed: {e}"))?;
 
     if !res.status().is_success() {
-        let status = res.status();
+        let status = res.status().as_u16();
         let txt = res.text().await.unwrap_or_default();
-        return Err(format!("authorization rejected ({status}): {txt}"));
+        let friendly = match status {
+            409 => "对方正在远程控制其他电脑，控制他人期间不能被控制".to_string(),
+            423 => "对方已关闭「允许本机被远程控制」".to_string(),
+            403 => "安全密钥校验失败，请重新登录或重新配对".to_string(),
+            _ => format!("authorization rejected ({status}): {txt}"),
+        };
+        return Err(friendly);
     }
     Ok(())
 }
@@ -273,6 +279,30 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&bytes).to_string()
 }
 
+fn clamp_max_width(raw: u32) -> u32 {
+    if raw == 0 {
+        0
+    } else {
+        raw.clamp(640, 7680)
+    }
+}
+
+fn clamp_max_height(raw: u32) -> u32 {
+    if raw == 0 {
+        0
+    } else {
+        raw.clamp(360, 4320)
+    }
+}
+
+fn resolve_target_dimensions(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    if max_w == 0 || max_h == 0 {
+        compute_scaled_dimensions(src_w, src_h, src_w, src_h)
+    } else {
+        compute_scaled_dimensions(src_w, src_h, max_w, max_h)
+    }
+}
+
 async fn handle_stream_client(
     stream: TcpStream,
     active_session: Arc<StdMutex<Option<ActiveSessionHandle>>>,
@@ -308,19 +338,25 @@ async fn handle_stream_client(
         .unwrap_or_else(|| "远程控制端".to_string());
 
     if let Err(e) = verify_secret_with_gateway(&secret, &controller).await {
+        let mut ws_stream = ws_stream;
+        let err_msg = serde_json::json!({ "type": "error", "message": e }).to_string();
+        let _ = ws_stream.send(Message::Text(err_msg.into())).await;
+        let _ = ws_stream.close(None).await;
         return Err(e);
     }
 
-    let init_w = query_map
-        .get("width")
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(1920)
-        .clamp(640, 3840);
-    let init_h = query_map
-        .get("height")
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(1080)
-        .clamp(360, 2160);
+    let init_w = clamp_max_width(
+        query_map
+            .get("width")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0),
+    );
+    let init_h = clamp_max_height(
+        query_map
+            .get("height")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0),
+    );
     let init_fps = query_map
         .get("fps")
         .and_then(|s| s.parse::<u32>().ok())
@@ -403,9 +439,11 @@ async fn handle_stream_client(
                                         }
                                     }
                                     if let (Some(w), Some(h)) = (cmd.max_width, cmd.max_height) {
-                                        let pw = cfg.max_width.swap(w.clamp(640, 3840), Ordering::SeqCst);
-                                        let ph = cfg.max_height.swap(h.clamp(360, 2160), Ordering::SeqCst);
-                                        if pw != w.clamp(640, 3840) || ph != h.clamp(360, 2160) {
+                                        let cw = clamp_max_width(w);
+                                        let ch = clamp_max_height(h);
+                                        let pw = cfg.max_width.swap(cw, Ordering::SeqCst);
+                                        let ph = cfg.max_height.swap(ch, Ordering::SeqCst);
+                                        if pw != cw || ph != ch {
                                             cfg.reinit_needed.store(true, Ordering::SeqCst);
                                         }
                                     }
@@ -451,7 +489,7 @@ fn run_capture_encode_loop(
     let mut max_h = cfg.max_height.load(Ordering::SeqCst);
     let mut fps = cfg.fps.load(Ordering::SeqCst);
     let mut bitrate_kbps = cfg.bitrate_kbps.load(Ordering::SeqCst);
-    let (mut enc_w, mut enc_h) = compute_scaled_dimensions(src_w, src_h, max_w, max_h);
+    let (mut enc_w, mut enc_h) = resolve_target_dimensions(src_w, src_h, max_w, max_h);
 
     let mut encoder = match H264Encoder::new(enc_w, enc_h, fps, bitrate_kbps) {
         Ok(e) => e,
@@ -502,11 +540,13 @@ fn run_capture_encode_loop(
             max_w = cfg.max_width.load(Ordering::SeqCst);
             max_h = cfg.max_height.load(Ordering::SeqCst);
             fps = cfg.fps.load(Ordering::SeqCst);
-            let (nw, nh) = compute_scaled_dimensions(src_w, src_h, max_w, max_h);
+            let (nw, nh) = resolve_target_dimensions(src_w, src_h, max_w, max_h);
             enc_w = nw;
             enc_h = nh;
             if let Ok(new_enc) = H264Encoder::new(enc_w, enc_h, fps, bitrate_kbps) {
                 encoder = new_enc;
+                nv12.reserve(((enc_w * enc_h * 3 / 2) as usize).saturating_sub(nv12.capacity()));
+                cfg.force_idr.store(true, Ordering::SeqCst);
                 last_codec = encoder.codec_string().to_string();
                 let update_hello = HelloPayload {
                     kind: "hello",
@@ -520,7 +560,7 @@ fn run_capture_encode_loop(
                     codec: last_codec.clone(),
                 };
                 if let Ok(txt) = serde_json::to_string(&update_hello) {
-                    let _ = tx.try_send(OutboundMsg::Text(txt));
+                    let _ = tx.blocking_send(OutboundMsg::Text(txt));
                 }
             }
         }
@@ -540,7 +580,7 @@ fn run_capture_encode_loop(
             if cw != src_w || ch != src_h {
                 src_w = cw;
                 src_h = ch;
-                let (nw, nh) = compute_scaled_dimensions(src_w, src_h, max_w, max_h);
+                let (nw, nh) = resolve_target_dimensions(src_w, src_h, max_w, max_h);
                 if nw != enc_w || nh != enc_h {
                     enc_w = nw;
                     enc_h = nh;
@@ -618,5 +658,18 @@ fn run_capture_encode_loop(
         if elapsed < target_frame_dur {
             std::thread::sleep(target_frame_dur - elapsed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_target_dimensions;
+
+    #[test]
+    fn resolves_native_and_capped_host_dimensions() {
+        assert_eq!(resolve_target_dimensions(2560, 1440, 0, 0), (2560, 1440));
+        assert_eq!(resolve_target_dimensions(1920, 1080, 0, 0), (1920, 1080));
+        assert_eq!(resolve_target_dimensions(2560, 1440, 1920, 1080), (1920, 1080));
+        assert_eq!(resolve_target_dimensions(1920, 1080, 2560, 1440), (1920, 1080));
     }
 }

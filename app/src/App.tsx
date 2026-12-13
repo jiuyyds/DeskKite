@@ -62,7 +62,7 @@ function MainApp() {
       } catch {
         // ignore transient poll errors
       }
-    }, 5_000);
+    }, 2_500);
     return () => {
       clearInterval(deviceTimer);
       clearInterval(bootstrapTimer);
@@ -94,6 +94,7 @@ function MainApp() {
         <TempPairingView
           defaultHostname={boot.hostname}
           isGuest={true}
+          activeControlledBy={boot.status.active_controlled_by}
           onBackToLogin={() => setGuestPairing(false)}
         />
       );
@@ -171,7 +172,11 @@ function MainApp() {
             }
           />
         ) : activeTab === "pairing" ? (
-          <TempPairingView defaultHostname={boot.hostname} isGuest={false} />
+          <TempPairingView
+            defaultHostname={boot.hostname}
+            isGuest={false}
+            activeControlledBy={boot.status.active_controlled_by}
+          />
         ) : (
           <SettingsView
             status={boot.status}

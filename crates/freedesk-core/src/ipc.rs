@@ -44,6 +44,8 @@ pub struct DaemonStatus {
     pub keep_awake: bool,
     pub prefer_virtual_display: bool,
     pub active_controlled_by: Option<String>,
+    #[serde(default)]
+    pub active_controlling: Option<String>,
     pub mesh_peers: Vec<MeshPeerStatus>,
 }
 
@@ -138,6 +140,10 @@ pub enum IpcRequest {
         quality_mode: String,
     },
     DisconnectSession,
+    /// Marks that this machine is (or stops) actively controlling another device.
+    SetControllingTarget {
+        target: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

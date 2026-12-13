@@ -17,6 +17,7 @@ import type { QualityMode, TempPairingStatusResponse } from "../types";
 interface TempPairingViewProps {
   defaultHostname: string;
   isGuest: boolean;
+  activeControlledBy?: string | null;
   onBackToLogin?: () => void;
 }
 
@@ -38,6 +39,7 @@ interface PairingSessionUi {
 export function TempPairingView({
   defaultHostname,
   isGuest,
+  activeControlledBy,
   onBackToLogin,
 }: TempPairingViewProps) {
   const { t } = useI18n();
@@ -155,6 +157,10 @@ export function TempPairingView({
     e.preventDefault();
     setError(null);
     setNotice(null);
+    if (activeControlledBy) {
+      setError(t("controlledLockBanner", { name: activeControlledBy }));
+      return;
+    }
     const clean = joinCodeInput.replace(/[\s-]+/g, "").toUpperCase();
     if (clean.length !== 6) {
       setError(t("invalidCodeErr"));
@@ -186,6 +192,10 @@ export function TempPairingView({
 
   async function handleLaunchStream() {
     if (!session || !session.hostVirtualIp) return;
+    if (activeControlledBy) {
+      setError(t("controlledLockBanner", { name: activeControlledBy }));
+      return;
+    }
     setError(null);
     setStartingStream(true);
     try {
@@ -265,6 +275,11 @@ export function TempPairingView({
         )}
       </div>
 
+      {activeControlledBy && (
+        <div className="alert error">
+          {t("controlledLockBanner", { name: activeControlledBy })}
+        </div>
+      )}
       {notice && <div className="alert info">{notice}</div>}
       {error && <div className="alert error">{error}</div>}
 
@@ -322,15 +337,17 @@ export function TempPairingView({
               <button
                 type="button"
                 className="btn-primary"
-                disabled={!session.hostVirtualIp || startingStream}
+                disabled={!session.hostVirtualIp || startingStream || Boolean(activeControlledBy)}
                 onClick={() => void handleLaunchStream()}
               >
                 <Play size={14} />
-                {startingStream
-                  ? t("launchingStream")
-                  : session.hostVirtualIp
-                    ? t("launchStream")
-                    : t("waitingTargetIp")}
+                {activeControlledBy
+                  ? t("cannotControlWhileControlled")
+                  : startingStream
+                    ? t("launchingStream")
+                    : session.hostVirtualIp
+                      ? t("launchStream")
+                      : t("waitingTargetIp")}
               </button>
             </div>
           )}
@@ -443,8 +460,16 @@ export function TempPairingView({
                   required
                 />
               </label>
-              <button type="submit" className="btn-primary full-width" disabled={busy}>
-                {busy ? t("joiningBtn") : t("joinBtn")}
+              <button
+                type="submit"
+                className="btn-primary full-width"
+                disabled={busy || Boolean(activeControlledBy)}
+              >
+                {activeControlledBy
+                  ? t("cannotControlWhileControlled")
+                  : busy
+                    ? t("joiningBtn")
+                    : t("joinBtn")}
               </button>
             </form>
           )}

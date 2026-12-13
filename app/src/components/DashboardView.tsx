@@ -113,6 +113,10 @@ export function DashboardView({
   async function handleConnect(dev: DeviceRecord) {
     setError(null);
     setNotice(null);
+    if (status.active_controlled_by) {
+      setError(t("controlledLockBanner", { name: status.active_controlled_by }));
+      return;
+    }
     const peerMatch =
       (dev.virtual_ip ? peerByIp.get(dev.virtual_ip) : undefined) ??
       peerByHostname.get(dev.hostname.toLowerCase()) ??
@@ -162,9 +166,15 @@ export function DashboardView({
   }
 
   const primaryDisplay = display?.displays?.[0];
+  const isBeingControlled = Boolean(status.active_controlled_by);
 
   return (
     <div className="dashboard">
+      {isBeingControlled && status.active_controlled_by && (
+        <div className="alert error">
+          {t("controlledLockBanner", { name: status.active_controlled_by })}
+        </div>
+      )}
       <section className="local-banner">
         <div className="local-info">
           <div className="local-title-row">
@@ -347,19 +357,27 @@ export function DashboardView({
                   <button
                     type="button"
                     className="btn-primary"
-                    disabled={isSelf || !online || !dev.allow_remote || connectingId === dev.id}
+                    disabled={
+                      isSelf ||
+                      !online ||
+                      !dev.allow_remote ||
+                      connectingId === dev.id ||
+                      isBeingControlled
+                    }
                     onClick={() => void handleConnect(dev)}
                   >
                     <Play size={14} />
                     {isSelf
                       ? t("currentDevice")
-                      : connectingId === dev.id
-                        ? t("connectingStream")
-                        : !dev.allow_remote
-                          ? t("remoteDisabled")
-                          : online
-                            ? t("controlDesktop")
-                            : t("offline")}
+                      : isBeingControlled
+                        ? t("cannotControlWhileControlled")
+                        : connectingId === dev.id
+                          ? t("connectingStream")
+                          : !dev.allow_remote
+                            ? t("remoteDisabled")
+                            : online
+                              ? t("controlDesktop")
+                              : t("offline")}
                   </button>
                   {!isSelf && (
                     <button

@@ -940,11 +940,38 @@ body,
 
 /* Native Embedded Remote Viewer */
 .viewer-shell {
+  position: relative;
   height: 100vh;
   display: flex;
   flex-direction: column;
   background: #0b0f19;
   color: #f8fafc;
+}
+
+.viewer-top-pill {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 52px;
+  height: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-bottom-left-radius: 8px;
+  border-bottom-right-radius: 8px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-top: none;
+  z-index: 25;
+  cursor: pointer;
+}
+
+.viewer-top-pill .pill-grip {
+  width: 24px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(226, 232, 240, 0.7);
 }
 
 .viewer-topbar {
@@ -957,6 +984,26 @@ body,
   background: #0f172a;
   border-bottom: 1px solid #1e293b;
   flex-shrink: 0;
+}
+
+.viewer-shell.fullscreen-mode .viewer-topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 30;
+  background: rgba(15, 23, 42, 0.92);
+  backdrop-filter: blur(8px);
+  transform: translateY(-100%);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.18s ease, opacity 0.18s ease;
+}
+
+.viewer-shell.fullscreen-mode .viewer-topbar.visible {
+  transform: translateY(0);
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .viewer-title-group {

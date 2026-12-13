@@ -84,6 +84,7 @@ impl AppState {
                 keep_awake: s.keep_awake,
                 prefer_virtual_display: s.prefer_virtual_display,
                 active_controlled_by: None,
+                active_controlling: None,
                 mesh_peers: Vec::new(),
             },
             None => DaemonStatus {
@@ -95,6 +96,7 @@ impl AppState {
                 keep_awake: true,
                 prefer_virtual_display: false,
                 active_controlled_by: None,
+                active_controlling: None,
                 mesh_peers: Vec::new(),
             },
         }
@@ -569,10 +571,15 @@ async fn start_remote_control(
         return Err("未找到安全组网密钥，请先登录或加入配对码会话".to_string());
     }
 
-    let peers = match pipe_client::send_request(&IpcRequest::GetStatus).await {
-        Ok(IpcResponse::Status { status }) => status.mesh_peers,
-        _ => Vec::new(),
+    let (peers, controlled_by) = match pipe_client::send_request(&IpcRequest::GetStatus).await {
+        Ok(IpcResponse::Status { status }) => (status.mesh_peers, status.active_controlled_by),
+        _ => (Vec::new(), None),
     };
+    if let Some(name) = controlled_by {
+        return Err(format!(
+            "本机正在被「{name}」远程控制，被控期间不能再控制其他电脑"
+        ));
+    }
 
     stream_client::prepare_native_stream(
         target_ip,
@@ -600,6 +607,14 @@ async fn open_remote_viewer(
     measured_mbps: f64,
     measured_rtt_ms: f64,
 ) -> Result<(), String> {
+    if let Ok(IpcResponse::Status { status }) = pipe_client::send_request(&IpcRequest::GetStatus).await
+    {
+        if let Some(name) = status.active_controlled_by {
+            return Err(format!(
+                "本机正在被「{name}」远程控制，被控期间不能再控制其他电脑"
+            ));
+        }
+    }
     if let Some(prev) = app.get_webview_window("viewer") {
         let _ = prev.close();
     }
@@ -619,19 +634,80 @@ async fn open_remote_viewer(
         measured_mbps,
         measured_rtt_ms,
     );
-    WebviewWindowBuilder::new(&app, "viewer", WebviewUrl::App(url.into()))
+    let window = WebviewWindowBuilder::new(&app, "viewer", WebviewUrl::App(url.into()))
         .title(format!("FreeDesk — {target_name}"))
         .inner_size(1280.0, 760.0)
-        .min_inner_size(800.0, 520.0)
+        .min_inner_size(640.0, 400.0)
         .resizable(true)
         .center()
         .build()
         .map_err(|e| e.to_string())?;
+
+    // Mark this machine as "controlling" so it refuses incoming control while the viewer is open.
+    let _ = pipe_client::send_request(&IpcRequest::SetControllingTarget {
+        target: Some(target_name.clone()),
+    })
+    .await;
+    window.on_window_event(|event| {
+        if let tauri::WindowEvent::Destroyed = event {
+            tauri::async_runtime::spawn(async {
+                let _ = pipe_client::send_request(&IpcRequest::SetControllingTarget { target: None })
+                    .await;
+            });
+        }
+    });
     Ok(())
+}
+
+/// Sizes the viewer so remote pixels map 1:1 onto local physical pixels when they fit,
+/// otherwise switches the viewer to fullscreen (fit-to-screen).
+#[tauri::command]
+async fn fit_viewer_window(
+    window: tauri::WebviewWindow,
+    content_width: u32,
+    content_height: u32,
+    chrome_height: f64,
+) -> Result<String, String> {
+    let monitor = window
+        .current_monitor()
+        .map_err(|e| e.to_string())?
+        .or(window.primary_monitor().map_err(|e| e.to_string())?)
+        .ok_or_else(|| "no monitor detected".to_string())?;
+    let scale = monitor.scale_factor();
+    let work = monitor.work_area();
+    let chrome_px = (chrome_height * scale).ceil() as u32;
+
+    let inner = window.inner_size().map_err(|e| e.to_string())?;
+    let outer = window.outer_size().map_err(|e| e.to_string())?;
+    let frame_w = outer.width.saturating_sub(inner.width);
+    let frame_h = outer.height.saturating_sub(inner.height);
+
+    let need_w = content_width + frame_w;
+    let need_h = content_height + chrome_px + frame_h;
+    if need_w <= work.size.width && need_h <= work.size.height {
+        let _ = window.set_fullscreen(false);
+        let _ = window.unmaximize();
+        window
+            .set_size(tauri::PhysicalSize::new(content_width, content_height + chrome_px))
+            .map_err(|e| e.to_string())?;
+        let x = work.position.x + ((work.size.width - need_w) / 2) as i32;
+        let y = work.position.y + ((work.size.height - need_h) / 2) as i32;
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+        Ok("native".to_string())
+    } else {
+        window.set_fullscreen(true).map_err(|e| e.to_string())?;
+        Ok("fullscreen".to_string())
+    }
+}
+
+#[tauri::command]
+async fn set_viewer_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -> Result<(), String> {
+    window.set_fullscreen(fullscreen).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn disconnect_session(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let _ = pipe_client::send_request(&IpcRequest::SetControllingTarget { target: None }).await;
     let _ = pipe_client::send_request(&IpcRequest::DisconnectSession).await;
     let active = {
         let mut guard = state.active_pairing.write().await;
@@ -643,9 +719,6 @@ async fn disconnect_session(app: AppHandle, state: State<'_, AppState>) -> Resul
             .api
             .destroy_temp_pairing(&p.code, &p.session_token)
             .await;
-    }
-    if let Some(w) = app.get_webview_window("viewer") {
-        let _ = w.close();
     }
     if let Some(w) = app.get_webview_window("viewer") {
         let _ = w.close();
@@ -705,6 +778,14 @@ async fn join_temp_pairing(
     controller_name: String,
     state: State<'_, AppState>,
 ) -> Result<TempPairingJoinResponse, String> {
+    if let Ok(IpcResponse::Status { status }) = pipe_client::send_request(&IpcRequest::GetStatus).await
+    {
+        if let Some(name) = status.active_controlled_by {
+            return Err(format!(
+                "本机正在被「{name}」远程控制，被控期间不能再控制其他电脑"
+            ));
+        }
+    }
     let name = if controller_name.trim().is_empty() {
         local_hostname()
     } else {
@@ -952,6 +1033,8 @@ pub fn run() {
             get_runtime_status,
             start_remote_control,
             open_remote_viewer,
+            fit_viewer_window,
+            set_viewer_fullscreen,
             disconnect_session,
             create_temp_pairing,
             join_temp_pairing,

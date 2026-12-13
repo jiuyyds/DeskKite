@@ -42,6 +42,7 @@ pub struct DaemonState {
     pub access_token: Option<String>,
     pub virtual_ip: Option<String>,
     pub active_controlled_by: Option<String>,
+    pub active_controlling: Option<String>,
     pub mesh_peers: Vec<MeshPeerStatus>,
     pub active_mesh_secret: Option<String>,
     pub easytier_error: Option<String>,
@@ -75,6 +76,7 @@ impl DaemonState {
             keep_awake,
             prefer_virtual_display,
             active_controlled_by: self.active_controlled_by.clone(),
+            active_controlling: self.active_controlling.clone(),
             mesh_peers: self.mesh_peers.clone(),
         }
     }
@@ -319,14 +321,17 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
         },
         IpcRequest::GetRuntimeStatus => {
             let health = probe_capture_health().await;
-            let easytier_error = { ctx.state.read().await.easytier_error.clone() };
+            let (easytier_error, active_stream_target) = {
+                let guard = ctx.state.read().await;
+                (guard.easytier_error.clone(), guard.active_controlling.clone())
+            };
             IpcResponse::RuntimeStatus {
                 runtime: RuntimeStatus {
                     easytier_ready: ctx.paths.easytier_ready(),
                     capture_ready: health.online,
                     encoder_name: health.encoder,
                     is_elevated_or_service: ctx.is_service_mode,
-                    active_stream_target: None,
+                    active_stream_target,
                     active_quality_tier: None,
                     last_probe_mbps: None,
                     last_probe_rtt_ms: None,
@@ -654,6 +659,13 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             disconnect_capture_agent().await;
             let mut guard = ctx.state.write().await;
             guard.active_controlled_by = None;
+            IpcResponse::Ok
+        }
+        IpcRequest::SetControllingTarget { target } => {
+            let mut guard = ctx.state.write().await;
+            guard.active_controlling = target
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
             IpcResponse::Ok
         }
     }

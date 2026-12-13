@@ -1,18 +1,50 @@
-import { useEffect, useRef, useState } from "react";
-import { Activity, Maximize2, Minimize2, Power, ShieldAlert } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Activity, Maximize2, Minimize2, Monitor, Power, ShieldAlert } from "lucide-react";
 import { useI18n } from "../i18n";
 import { api } from "../tauriApi";
 import type { QualityMode } from "../types";
 
 const QUALITY_PRESETS: Record<
   Exclude<QualityMode, "auto">,
-  { width: number; height: number; fps: number; bitrate_kbps: number }
+  { fps: number; bitrate_kbps: number }
 > = {
-  ultra: { width: 1920, height: 1080, fps: 60, bitrate_kbps: 20000 },
-  high: { width: 1920, height: 1080, fps: 60, bitrate_kbps: 10000 },
-  balanced: { width: 1920, height: 1080, fps: 30, bitrate_kbps: 5000 },
-  smooth: { width: 1280, height: 720, fps: 30, bitrate_kbps: 2500 },
+  ultra: { fps: 60, bitrate_kbps: 24000 },
+  high: { fps: 60, bitrate_kbps: 12000 },
+  balanced: { fps: 30, bitrate_kbps: 6000 },
+  smooth: { fps: 30, bitrate_kbps: 2500 },
 };
+
+const STANDARD_RES_STEPS = [
+  { key: "2560x1440", width: 2560, height: 1440, label: "2K (2560×1440)" },
+  { key: "1920x1080", width: 1920, height: 1080, label: "1080p (1920×1080)" },
+  { key: "1280x720", width: 1280, height: 720, label: "720p (1280×720)" },
+];
+
+function classifyResolutionTag(w: number, h: number): string | null {
+  if (w >= 3840 || h >= 2160) return "4K";
+  if (w >= 2560 || h >= 1440) return "2K";
+  if (w >= 1920 || h >= 1080) return "1080p";
+  if (w >= 1280 || h >= 720) return "720p";
+  return null;
+}
+
+function parseResolutionKey(
+  key: string,
+  hostSrc: { width: number; height: number } | null,
+): { maxWidth: number; maxHeight: number; exactWidth: number; exactHeight: number } {
+  if (key === "native") {
+    return {
+      maxWidth: 0,
+      maxHeight: 0,
+      exactWidth: hostSrc?.width ?? 1920,
+      exactHeight: hostSrc?.height ?? 1080,
+    };
+  }
+  const [wStr, hStr] = key.split("x");
+  const w = Number(wStr) || 1920;
+  const h = Number(hStr) || 1080;
+  return { maxWidth: w, maxHeight: h, exactWidth: w, exactHeight: h };
+}
 
 const EXTENDED_CODES = new Set([
   "Insert",
@@ -99,43 +131,81 @@ export function RemoteViewer() {
   const secret = params.get("secret") || "";
   const targetName = params.get("target") || t("defaultTarget");
   const controllerName = params.get("controller") || "FreeDesk";
-  const initWidth = Number(params.get("width") || 1920);
-  const initHeight = Number(params.get("height") || 1080);
+  const initWidth = Number(params.get("width") ?? 0);
+  const initHeight = Number(params.get("height") ?? 0);
   const initFps = Number(params.get("fps") || 60);
-  const initBitrate = Number(params.get("bitrate") || 10000);
+  const initBitrate = Number(params.get("bitrate") || 12000);
   const initMode = (params.get("mode") || "auto") as QualityMode;
   const measuredMbps = params.get("mbps") || "-";
   const measuredRtt = params.get("rtt") || "-";
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const containerRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const decoderRef = useRef<VideoDecoder | null>(null);
   const lastMoveSentRef = useRef(0);
+  const initialFittedRef = useRef(false);
+  const currentStreamSizeRef = useRef<{ width: number; height: number }>({
+    width: initWidth > 0 ? initWidth : 1920,
+    height: initHeight > 0 ? initHeight : 1080,
+  });
 
   const [qualityMode, setQualityMode] = useState<QualityMode>(initMode);
+  const [hostSrcSize, setHostSrcSize] = useState<{ width: number; height: number } | null>(null);
+  const [selectedRes, setSelectedRes] = useState<string>(
+    initWidth > 0 && initHeight > 0 ? `${initWidth}x${initHeight}` : "native",
+  );
   const [connState, setConnState] = useState<"connecting" | "streaming" | "error" | "closed">(
     "connecting",
   );
   const [statusError, setStatusError] = useState<string | null>(null);
   const [encoderLabel, setEncoderLabel] = useState("H.264");
-  const [resolutionLabel, setResolutionLabel] = useState(`${initWidth}×${initHeight}`);
+  const [resolutionLabel, setResolutionLabel] = useState(
+    initWidth > 0 && initHeight > 0 ? `${initWidth}×${initHeight}` : "Native",
+  );
   const [liveFps, setLiveFps] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [topbarHovered, setTopbarHovered] = useState(false);
+
+  const resolutionOptions = useMemo(() => {
+    if (!hostSrcSize) {
+      return [{ key: "native", label: "..." }];
+    }
+    const { width, height } = hostSrcSize;
+    const tag = classifyResolutionTag(width, height);
+    const nativeLabel = tag
+      ? t("nativeResolution", { tag, w: width, h: height })
+      : t("nativeResolutionPlain", { w: width, h: height });
+
+    const opts = [{ key: "native", label: nativeLabel }];
+    for (const step of STANDARD_RES_STEPS) {
+      if (width > step.width && height > step.height) {
+        opts.push({ key: step.key, label: step.label });
+      }
+    }
+    return opts;
+  }, [hostSrcSize, t]);
 
   useEffect(() => {
     let closed = false;
     let decodedFramesInWindow = 0;
     let hasKeyframe = false;
     let configuredCodec = "";
+    let configuredWidth = 0;
+    let configuredHeight = 0;
 
     const fpsTimer = setInterval(() => {
       setLiveFps(decodedFramesInWindow);
       decodedFramesInWindow = 0;
     }, 1000);
 
-    function ensureDecoder(codec: string) {
-      if (decoderRef.current && decoderRef.current.state === "configured" && configuredCodec === codec) {
+    function ensureDecoder(codec: string, width = 0, height = 0) {
+      const sameConfig =
+        decoderRef.current &&
+        decoderRef.current.state === "configured" &&
+        configuredCodec === codec &&
+        (width === 0 || configuredWidth === width) &&
+        (height === 0 || configuredHeight === height);
+      if (sameConfig) {
         return;
       }
       if (decoderRef.current && decoderRef.current.state !== "closed") {
@@ -145,6 +215,8 @@ export function RemoteViewer() {
       }
       hasKeyframe = false;
       configuredCodec = codec;
+      configuredWidth = width;
+      configuredHeight = height;
       const decoder = new VideoDecoder({
         output: (frame) => {
           const canvas = canvasRef.current;
@@ -152,10 +224,16 @@ export function RemoteViewer() {
             if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
               canvas.width = frame.displayWidth;
               canvas.height = frame.displayHeight;
+              currentStreamSizeRef.current = {
+                width: frame.displayWidth,
+                height: frame.displayHeight,
+              };
               setResolutionLabel(`${frame.displayWidth}×${frame.displayHeight}`);
             }
             const ctx = canvas.getContext("2d", { alpha: false });
             if (ctx) {
+              ctx.imageSmoothingEnabled = true;
+              ctx.imageSmoothingQuality = "high";
               ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
             }
           }
@@ -205,12 +283,37 @@ export function RemoteViewer() {
             encoder?: string;
             width?: number;
             height?: number;
+            src_width?: number;
+            src_height?: number;
             message?: string;
           };
           if (msg.type === "hello") {
             if (msg.encoder) setEncoderLabel(msg.encoder);
-            if (msg.width && msg.height) setResolutionLabel(`${msg.width}×${msg.height}`);
-            ensureDecoder(msg.codec || "avc1.4D0028");
+            if (msg.src_width && msg.src_height) {
+              setHostSrcSize({ width: msg.src_width, height: msg.src_height });
+            }
+            if (msg.width && msg.height) {
+              currentStreamSizeRef.current = { width: msg.width, height: msg.height };
+              setResolutionLabel(`${msg.width}×${msg.height}`);
+              if (msg.src_width && msg.src_height) {
+                const isNative =
+                  Math.abs(msg.width - msg.src_width) <= 1 &&
+                  Math.abs(msg.height - msg.src_height) <= 1;
+                setSelectedRes(isNative ? "native" : `${msg.width}x${msg.height}`);
+              }
+              if (!initialFittedRef.current) {
+                initialFittedRef.current = true;
+                void api
+                  .fitViewerWindow(msg.width, msg.height, 44)
+                  .then((fitMode) => {
+                    if (!closed) {
+                      setIsFullscreen(fitMode === "fullscreen");
+                    }
+                  })
+                  .catch(() => {});
+              }
+            }
+            ensureDecoder(msg.codec || "avc1.4D0028", msg.width ?? 0, msg.height ?? 0);
           } else if (msg.type === "error") {
             setConnState("error");
             setStatusError(msg.message || "Remote stream error");
@@ -383,32 +486,51 @@ export function RemoteViewer() {
     }
   }
 
-  function handleQualityChange(nextMode: QualityMode) {
-    setQualityMode(nextMode);
+  function sendStreamConfig(resKey: string, nextMode: QualityMode) {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-    const preset =
+    const { maxWidth, maxHeight } = parseResolutionKey(resKey, hostSrcSize);
+    const rate =
       nextMode === "auto"
-        ? { width: initWidth, height: initHeight, fps: initFps, bitrate_kbps: initBitrate }
+        ? { fps: initFps, bitrate_kbps: initBitrate }
         : QUALITY_PRESETS[nextMode];
     wsRef.current.send(
       JSON.stringify({
         type: "config",
-        max_width: preset.width,
-        max_height: preset.height,
-        fps: preset.fps,
-        bitrate_kbps: preset.bitrate_kbps,
+        max_width: maxWidth,
+        max_height: maxHeight,
+        fps: rate.fps,
+        bitrate_kbps: rate.bitrate_kbps,
       }),
     );
   }
 
+  function handleQualityChange(nextMode: QualityMode) {
+    setQualityMode(nextMode);
+    sendStreamConfig(selectedRes, nextMode);
+  }
+
+  function handleResolutionChange(nextRes: string) {
+    setSelectedRes(nextRes);
+    sendStreamConfig(nextRes, qualityMode);
+  }
+
+  async function handleFitNativeWindow() {
+    const size = currentStreamSizeRef.current;
+    try {
+      const mode = await api.fitViewerWindow(size.width, size.height, 44);
+      setIsFullscreen(mode === "fullscreen");
+    } catch {}
+  }
+
   async function toggleFullscreen() {
-    if (!document.fullscreenElement) {
-      await containerRef.current?.requestFullscreen().catch(() => {});
-      setIsFullscreen(true);
-    } else {
-      await document.exitFullscreen().catch(() => {});
-      setIsFullscreen(false);
-    }
+    const next = !isFullscreen;
+    try {
+      await api.setViewerFullscreen(next);
+      setIsFullscreen(next);
+      if (!next) {
+        setTopbarHovered(false);
+      }
+    } catch {}
   }
 
   async function handleDisconnect() {
@@ -419,9 +541,25 @@ export function RemoteViewer() {
     await api.closeCurrentWindow();
   }
 
+  const showTopbar = !isFullscreen || topbarHovered || connState !== "streaming";
+
   return (
-    <div ref={containerRef} className="viewer-shell">
-      <header className="viewer-topbar">
+    <div className={`viewer-shell ${isFullscreen ? "fullscreen-mode" : ""}`}>
+      {isFullscreen && (
+        <div
+          className="viewer-top-pill"
+          onMouseEnter={() => setTopbarHovered(true)}
+          title={targetName}
+        >
+          <span className="pill-grip" />
+        </div>
+      )}
+
+      <header
+        className={`viewer-topbar ${showTopbar ? "visible" : ""}`}
+        onMouseEnter={() => setTopbarHovered(true)}
+        onMouseLeave={() => setTopbarHovered(false)}
+      >
         <div className="viewer-title-group">
           <span className={`dot-label ${connState === "streaming" ? "online" : "warn"}`}>
             <i className="dot" />
@@ -437,6 +575,19 @@ export function RemoteViewer() {
         <div className="viewer-controls">
           <select
             className="toolbar-select"
+            value={selectedRes}
+            disabled={!hostSrcSize}
+            onChange={(e) => handleResolutionChange(e.target.value)}
+          >
+            {resolutionOptions.map((opt) => (
+              <option key={opt.key} value={opt.key}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            className="toolbar-select"
             value={qualityMode}
             onChange={(e) => handleQualityChange(e.target.value as QualityMode)}
           >
@@ -446,6 +597,16 @@ export function RemoteViewer() {
             <option value="balanced">{t("qualityBalanced")}</option>
             <option value="smooth">{t("qualitySmooth")}</option>
           </select>
+
+          <button
+            type="button"
+            className="toolbar-btn"
+            onClick={() => void handleFitNativeWindow()}
+            title={t("fitWindow1to1")}
+          >
+            <Monitor size={14} />
+            {t("fitWindow1to1")}
+          </button>
 
           <button
             type="button"

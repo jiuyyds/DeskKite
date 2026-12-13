@@ -25,6 +25,8 @@ pub struct HostCapabilities {
     pub recommended_app: String,
     pub used_virtual_display: bool,
     pub display: Option<DisplayReport>,
+    /// Set when this host is currently controlling another device and therefore refuses to be controlled.
+    pub controlling_other: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -317,6 +319,16 @@ async fn handle_connection(
             )
             .await;
         }
+        let controlling = { state.read().await.active_controlling.clone() };
+        if let Some(target) = controlling {
+            return write_http_json(
+                &mut stream,
+                409,
+                "Conflict",
+                &serde_json::json!({ "ok": false, "error": "host is controlling another device", "target": target }),
+            )
+            .await;
+        }
         let controller = parsed
             .controller_name
             .map(|s| s.trim().to_string())
@@ -346,12 +358,13 @@ async fn handle_connection(
     }
 
     if method == "GET" && path == "/host/capabilities" {
-        let (allow_remote, prefer_virtual) = {
+        let (allow_remote, prefer_virtual, controlling_other) = {
             let guard = state.read().await;
-            match &guard.session {
+            let (a, p) = match &guard.session {
                 Some(s) => (s.allow_remote, s.prefer_virtual_display),
                 None => (true, false),
-            }
+            };
+            (a, p, guard.active_controlling.clone())
         };
 
         let display = probe_active_displays().ok();
@@ -375,6 +388,7 @@ async fn handle_connection(
             },
             used_virtual_display: should_virtual,
             display,
+            controlling_other,
         };
         return write_http_json(
             &mut stream,
@@ -430,6 +444,7 @@ mod tests {
             access_token: None,
             virtual_ip: None,
             active_controlled_by: None,
+            active_controlling: None,
             mesh_peers: Vec::new(),
             active_mesh_secret: Some("mesh-secret-xyz".to_string()),
             easytier_error: None,
