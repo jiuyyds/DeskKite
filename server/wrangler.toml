@@ -1,6 +1,9 @@
 name = "freedesk-api"
 main = "src/index.ts"
 compatibility_date = "2025-05-01"
+routes = [
+  { pattern = "freedesk-api.xiaojiu.men", custom_domain = true }
+]
 
 [vars]
 ENVIRONMENT = "development"
