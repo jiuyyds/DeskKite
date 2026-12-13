@@ -8,5 +8,5 @@ ENVIRONMENT = "development"
 [[d1_databases]]
 binding = "DB"
 database_name = "freedesk-db"
-database_id = "REPLACE_AFTER_D1_CREATE"
+database_id = "ad9e4a33-eea4-4aa2-b20b-6b774248384a"
 migrations_dir = "migrations"

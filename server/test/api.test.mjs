@@ -1,25 +1,63 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 
+const execFileAsync = promisify(execFile);
 const BASE_URL = process.env.FREEDESK_API_URL ?? "http://127.0.0.1:8787";
+
+function shouldUseCurlProxy(url) {
+  const hasProxy = Boolean(
+    process.env.HTTPS_PROXY ||
+      process.env.https_proxy ||
+      process.env.HTTP_PROXY ||
+      process.env.http_proxy,
+  );
+  if (!hasProxy) return false;
+  const host = new URL(url).hostname;
+  return host !== "127.0.0.1" && host !== "localhost";
+}
+
+async function curlRequest(url, { method, headers, body }) {
+  const args = ["-sS", "--max-time", "15", "-X", method, "-w", "\n%{http_code}"];
+  for (const [k, v] of Object.entries(headers)) {
+    args.push("-H", `${k}: ${v}`);
+  }
+  if (body !== undefined) {
+    args.push("--data-raw", body);
+  }
+  args.push(url);
+  const { stdout } = await execFileAsync("curl.exe", args, { maxBuffer: 1024 * 1024 });
+  const lastNewline = stdout.lastIndexOf("\n");
+  const text = lastNewline >= 0 ? stdout.slice(0, lastNewline) : "";
+  const status = Number.parseInt(stdout.slice(lastNewline + 1).trim(), 10);
+  return { status, text };
+}
 
 async function req(path, { method = "GET", token, body } = {}) {
   const headers = {};
   if (token) headers["Authorization"] = `Bearer ${token}`;
   if (body !== undefined) headers["Content-Type"] = "application/json";
 
-  const res = await fetch(`${BASE_URL}${path}`, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
-  const text = await res.text();
+  const url = `${BASE_URL}${path}`;
+  const serialized = body !== undefined ? JSON.stringify(body) : undefined;
+
+  let status;
+  let text;
+  if (shouldUseCurlProxy(url)) {
+    ({ status, text } = await curlRequest(url, { method, headers, body: serialized }));
+  } else {
+    const res = await fetch(url, { method, headers, body: serialized });
+    status = res.status;
+    text = await res.text();
+  }
+
   let json = null;
   try {
     json = text ? JSON.parse(text) : null;
   } catch {
-    throw new Error(`Non-JSON response (${res.status}) from ${path}: ${text}`);
+    throw new Error(`Non-JSON response (${status}) from ${path}: ${text}`);
   }
-  return { status: res.status, json };
+  return { status, json };
 }
 
 async function main() {
