@@ -2,12 +2,15 @@ mod pipe_client;
 
 use std::sync::Arc;
 
+use freedesk_core::adaptive::QualityTier;
 use freedesk_core::api::{
     ApiClient, AuthSessionResponse, DeviceRecord, PatchDeviceRequest, RegisterDeviceRequest,
     TempPairingCreateResponse, TempPairingDestroyResponse, TempPairingJoinResponse,
     TempPairingStatusResponse, UserInfo,
 };
-use freedesk_core::ipc::{DaemonStatus, DisplayReport, IpcRequest, IpcResponse};
+use freedesk_core::ipc::{
+    DaemonStatus, DisplayReport, IpcRequest, IpcResponse, RuntimeStatus, StreamConnectResult,
+};
 use freedesk_core::DEFAULT_API_BASE_URL;
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
@@ -37,6 +40,7 @@ pub struct ActiveTempPairing {
     pub role: String,
     pub session_token: String,
     pub mesh_network_name: String,
+    pub mesh_network_secret: String,
     pub peer_name: Option<String>,
     pub expires_at: i64,
 }
@@ -504,6 +508,93 @@ async fn get_display_status() -> Result<DisplayReport, String> {
 }
 
 #[tauri::command]
+async fn get_runtime_status() -> Result<RuntimeStatus, String> {
+    match pipe_client::send_request(&IpcRequest::GetRuntimeStatus).await {
+        Ok(IpcResponse::RuntimeStatus { runtime }) => Ok(runtime),
+        Ok(IpcResponse::Error { message, .. }) => Err(message),
+        Err(_) => Ok(RuntimeStatus {
+            easytier_ready: false,
+            moonlight_ready: false,
+            sunshine_online: false,
+            sunshine_hostname: None,
+            sunshine_credentials_saved: false,
+            is_elevated_or_service: false,
+            active_stream_target: None,
+            active_quality_tier: None,
+            last_probe_mbps: None,
+            last_probe_rtt_ms: None,
+            easytier_error: Some("本地守护服务未启动".to_string()),
+        }),
+        _ => Err("Unexpected runtime status response".to_string()),
+    }
+}
+
+#[tauri::command]
+async fn configure_sunshine_auth(username: String, password: String) -> Result<(), String> {
+    match pipe_client::send_request(&IpcRequest::ConfigureSunshineAuth { username, password }).await? {
+        IpcResponse::Ok => Ok(()),
+        IpcResponse::Error { message, .. } => Err(message),
+        _ => Err("Unexpected response".to_string()),
+    }
+}
+
+#[tauri::command]
+async fn start_remote_control(
+    target_ip: String,
+    target_name: String,
+    mesh_secret: Option<String>,
+    quality_mode: String,
+    force_virtual_display: bool,
+    state: State<'_, AppState>,
+) -> Result<StreamConnectResult, String> {
+    let secret = match mesh_secret.filter(|s| !s.trim().is_empty()) {
+        Some(s) => s,
+        None => {
+            let active = state.active_pairing.read().await;
+            if let Some(ref p) = *active {
+                p.mesh_network_secret.clone()
+            } else {
+                drop(active);
+                let fb = state.fallback.read().await;
+                if let Some(ref s) = *fb {
+                    let (_, mesh) = state
+                        .api
+                        .me(&s.access_token)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    mesh.network_secret
+                } else {
+                    String::new()
+                }
+            }
+        }
+    };
+
+    match pipe_client::send_request(&IpcRequest::StartRemoteControl {
+        target_ip,
+        target_name,
+        mesh_secret: secret,
+        quality_mode,
+        force_virtual_display,
+    })
+    .await?
+    {
+        IpcResponse::StreamConnected { result } => Ok(result),
+        IpcResponse::Error { message, .. } => Err(message),
+        _ => Err("Unexpected stream connect response".to_string()),
+    }
+}
+
+#[tauri::command]
+async fn switch_stream_quality(quality_mode: String) -> Result<QualityTier, String> {
+    match pipe_client::send_request(&IpcRequest::SwitchStreamQuality { quality_mode }).await? {
+        IpcResponse::QualityRecommendation { tier } => Ok(tier),
+        IpcResponse::Error { message, .. } => Err(message),
+        _ => Err("Unexpected switch quality response".to_string()),
+    }
+}
+
+#[tauri::command]
 async fn disconnect_session(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let _ = pipe_client::send_request(&IpcRequest::DisconnectSession).await;
     let active = {
@@ -511,6 +602,7 @@ async fn disconnect_session(app: AppHandle, state: State<'_, AppState>) -> Resul
         guard.take()
     };
     if let Some(p) = active {
+        let _ = pipe_client::send_request(&IpcRequest::StopMesh).await;
         let _ = state
             .api
             .destroy_temp_pairing(&p.code, &p.session_token)
@@ -541,12 +633,23 @@ async fn create_temp_pairing(
         .create_temp_pairing(&name, prefer_virtual_display)
         .await
         .map_err(|e| e.to_string())?;
+
+    let peer_uris: Vec<String> = resp.public_nodes.iter().map(|n| n.uri.clone()).collect();
+    let _ = pipe_client::send_request(&IpcRequest::StartMesh {
+        network_name: resp.mesh.network_name.clone(),
+        network_secret: resp.mesh.network_secret.clone(),
+        peer_uris,
+        hostname: Some(name),
+    })
+    .await;
+
     let mut guard = state.active_pairing.write().await;
     *guard = Some(ActiveTempPairing {
         code: resp.code.clone(),
         role: "host".to_string(),
         session_token: resp.host_token.clone(),
         mesh_network_name: resp.mesh.network_name.clone(),
+        mesh_network_secret: resp.mesh.network_secret.clone(),
         peer_name: None,
         expires_at: resp.expires_at,
     });
@@ -569,12 +672,23 @@ async fn join_temp_pairing(
         .join_temp_pairing(&code, &name)
         .await
         .map_err(|e| e.to_string())?;
+
+    let peer_uris: Vec<String> = resp.public_nodes.iter().map(|n| n.uri.clone()).collect();
+    let _ = pipe_client::send_request(&IpcRequest::StartMesh {
+        network_name: resp.mesh.network_name.clone(),
+        network_secret: resp.mesh.network_secret.clone(),
+        peer_uris,
+        hostname: Some(name),
+    })
+    .await;
+
     let mut guard = state.active_pairing.write().await;
     *guard = Some(ActiveTempPairing {
         code: resp.code.clone(),
         role: "controller".to_string(),
         session_token: resp.controller_token.clone(),
         mesh_network_name: resp.mesh.network_name.clone(),
+        mesh_network_secret: resp.mesh.network_secret.clone(),
         peer_name: Some(resp.host.host_name.clone()),
         expires_at: resp.expires_at,
     });
@@ -587,15 +701,23 @@ async fn get_temp_pairing_status(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<TempPairingStatusResponse, String> {
+    let local_vip = match pipe_client::send_request(&IpcRequest::GetStatus).await {
+        Ok(IpcResponse::Status { status }) => status.virtual_ip,
+        _ => None,
+    };
+
     let resp = state
         .api
-        .get_temp_pairing_status(&code, &session_token)
+        .get_temp_pairing_status(&code, &session_token, local_vip.as_deref())
         .await
         .map_err(|e| e.to_string())?;
     let mut guard = state.active_pairing.write().await;
     if resp.status == "destroyed" {
         if guard.as_ref().is_some_and(|p| p.code == resp.code) {
             *guard = None;
+            drop(guard);
+            let _ = pipe_client::send_request(&IpcRequest::DisconnectSession).await;
+            let _ = pipe_client::send_request(&IpcRequest::StopMesh).await;
         }
     } else if let Some(ref mut p) = *guard {
         if p.code == resp.code {
@@ -616,6 +738,8 @@ async fn destroy_temp_pairing(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<TempPairingDestroyResponse, String> {
+    let _ = pipe_client::send_request(&IpcRequest::DisconnectSession).await;
+    let _ = pipe_client::send_request(&IpcRequest::StopMesh).await;
     let resp = state
         .api
         .destroy_temp_pairing(&code, &session_token)
@@ -759,6 +883,10 @@ pub fn run() {
             set_keep_awake,
             set_prefer_virtual_display,
             get_display_status,
+            get_runtime_status,
+            configure_sunshine_auth,
+            start_remote_control,
+            switch_stream_quality,
             disconnect_session,
             create_temp_pairing,
             join_temp_pairing,

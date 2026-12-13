@@ -7,7 +7,18 @@ export function OverlayToolbar() {
   const params = new URLSearchParams(window.location.hash.split("?")[1] ?? "");
   const targetName = params.get("target") || "远程电脑";
   const [quality, setQuality] = useState<QualityMode>("auto");
+  const [tierLabel, setTierLabel] = useState("自适应");
   const [muted, setMuted] = useState(false);
+
+  async function handleQualityChange(mode: QualityMode) {
+    setQuality(mode);
+    try {
+      const tier = await api.switchStreamQuality(mode);
+      setTierLabel(`${tier.fps}fps`);
+    } catch {
+      // Ignore if previewing toolbar without active stream
+    }
+  }
 
   async function handleDisconnect() {
     await api.disconnectSession();
@@ -21,12 +32,12 @@ export function OverlayToolbar() {
       </span>
       <span className="toolbar-stat">
         <Activity size={13} />
-        60fps · 18ms
+        {tierLabel}
       </span>
       <select
         className="toolbar-select"
         value={quality}
-        onChange={(e) => setQuality(e.target.value as QualityMode)}
+        onChange={(e) => void handleQualityChange(e.target.value as QualityMode)}
       >
         <option value="auto">自动画质</option>
         <option value="ultra">原画</option>

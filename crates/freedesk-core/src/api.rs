@@ -461,6 +461,7 @@ impl ApiClient {
         &self,
         code: &str,
         session_token: &str,
+        virtual_ip: Option<&str>,
     ) -> Result<TempPairingStatusResponse, ApiError> {
         let res = self
             .http
@@ -468,6 +469,7 @@ impl ApiClient {
             .json(&serde_json::json!({
                 "code": code,
                 "session_token": session_token,
+                "virtual_ip": virtual_ip,
             }))
             .send()
             .await?;

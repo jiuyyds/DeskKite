@@ -1,15 +1,19 @@
+mod controller;
 mod credentials;
 mod display;
 mod easytier;
+mod host_gateway;
 mod ipc_server;
 mod power;
+mod runtime_paths;
+mod sunshine;
 
 use std::ffi::OsString;
 use std::sync::Arc;
 use std::time::Duration;
 
 use freedesk_core::api::ApiClient;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{mpsc, Mutex, RwLock};
 use tracing::{error, info, warn};
 use windows_service::service::{
     ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType,
@@ -17,10 +21,16 @@ use windows_service::service::{
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 use windows_service::{define_windows_service, service_dispatcher};
 
+use crate::controller::StreamManager;
 use crate::credentials::{default_session_path, load_session, save_session};
 use crate::display::probe_active_displays;
-use crate::ipc_server::{run_named_pipe_server, DaemonState};
+use crate::easytier::EasyTierManager;
+use crate::host_gateway::run_host_gateway;
+use crate::ipc_server::{
+    run_named_pipe_server, start_account_mesh_if_possible, DaemonContext, DaemonState,
+};
 use crate::power::set_keep_awake;
+use crate::runtime_paths::RuntimePaths;
 
 const SERVICE_NAME: &str = "FreeDeskService";
 
@@ -57,7 +67,7 @@ fn main() {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         rt.block_on(async {
             let (_tx, rx) = mpsc::channel(1);
-            if let Err(e) = run_daemon_loop(rx).await {
+            if let Err(e) = run_daemon_loop(rx, false).await {
                 error!("Daemon stopped with error: {e}");
             }
         });
@@ -105,7 +115,7 @@ fn run_windows_service() -> Result<(), Box<dyn std::error::Error>> {
     })?;
 
     let rt = tokio::runtime::Runtime::new()?;
-    let result = rt.block_on(run_daemon_loop(shutdown_rx));
+    let result = rt.block_on(run_daemon_loop(shutdown_rx, true));
 
     let exit_code = if result.is_ok() {
         ServiceExitCode::Win32(0)
@@ -126,10 +136,14 @@ fn run_windows_service() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn run_daemon_loop(mut shutdown_rx: mpsc::Receiver<()>) -> Result<(), String> {
+async fn run_daemon_loop(
+    mut shutdown_rx: mpsc::Receiver<()>,
+    is_service_mode: bool,
+) -> Result<(), String> {
     let api_url = std::env::var("FREEDESK_API_URL")
         .unwrap_or_else(|_| freedesk_core::DEFAULT_API_BASE_URL.to_string());
     let api = ApiClient::new(api_url);
+    let paths = RuntimePaths::discover();
 
     let mut session = load_session(&default_session_path()).unwrap_or(None);
     let mut access_token = None;
@@ -157,16 +171,72 @@ async fn run_daemon_loop(mut shutdown_rx: mpsc::Receiver<()>) -> Result<(), Stri
         virtual_ip: None,
         active_controlled_by: None,
         mesh_peers: Vec::new(),
+        active_mesh_secret: None,
+        easytier_error: None,
     }));
 
-    let pipe_state = Arc::clone(&state);
+    let easy = Arc::new(Mutex::new(EasyTierManager::new(
+        paths.easytier_core.clone(),
+        paths.easytier_cli.clone(),
+    )));
+    let stream = Arc::new(Mutex::new(StreamManager::new(paths.moonlight_exe.clone())));
+
+    let ctx = DaemonContext {
+        state: Arc::clone(&state),
+        easy: Arc::clone(&easy),
+        stream: Arc::clone(&stream),
+        paths,
+        is_service_mode,
+    };
+
+    start_account_mesh_if_possible(&ctx).await;
+
+    let pipe_ctx = ctx.clone();
     let pipe_handle = tokio::spawn(async move {
-        if let Err(e) = run_named_pipe_server(pipe_state).await {
+        if let Err(e) = run_named_pipe_server(pipe_ctx).await {
             error!("Named pipe server exited: {e}");
         }
     });
 
-    // Periodic heartbeat when logged in
+    let gw_state = Arc::clone(&state);
+    let gw_handle = tokio::spawn(async move {
+        if let Err(e) = run_host_gateway(gw_state).await {
+            error!("Host gateway exited: {e}");
+        }
+    });
+
+    // Periodic EasyTier peer telemetry + adaptive quality loop
+    let mesh_ctx = ctx.clone();
+    let mesh_handle = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(3));
+        loop {
+            interval.tick().await;
+            let (is_active, vip, peers) = {
+                let mut easy = mesh_ctx.easy.lock().await;
+                if !easy.is_active() {
+                    (false, None, Vec::new())
+                } else {
+                    let vip = easy.query_local_ipv4().await.unwrap_or(None);
+                    let peers = easy.query_peers().await.unwrap_or_default();
+                    (true, vip, peers)
+                }
+            };
+
+            if is_active {
+                {
+                    let mut guard = mesh_ctx.state.write().await;
+                    if vip.is_some() {
+                        guard.virtual_ip = vip;
+                    }
+                    guard.mesh_peers = peers.clone();
+                }
+                let mut st = mesh_ctx.stream.lock().await;
+                st.tick_adaptive(&peers).await;
+            }
+        }
+    });
+
+    // Periodic cloud heartbeat when logged in
     let hb_state = Arc::clone(&state);
     let hb_handle = tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
@@ -199,7 +269,17 @@ async fn run_daemon_loop(mut shutdown_rx: mpsc::Receiver<()>) -> Result<(), Stri
     }
 
     pipe_handle.abort();
+    gw_handle.abort();
+    mesh_handle.abort();
     hb_handle.abort();
+    {
+        let mut st = stream.lock().await;
+        st.disconnect().await;
+    }
+    {
+        let mut ez = easy.lock().await;
+        ez.stop().await;
+    }
     set_keep_awake(false);
     Ok(())
 }

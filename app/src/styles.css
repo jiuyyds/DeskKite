@@ -850,6 +850,66 @@ body,
   margin-left: auto;
 }
 
+.runtime-chips {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.chip.ok {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.chip.warn {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.pairing-stream-bar {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.pairing-stream-bar select {
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  font-size: 13px;
+}
+
+.pairing-stream-bar .btn-primary {
+  flex: 1;
+}
+
+.sunshine-auth-form {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sunshine-auth-form input {
+  flex: 1;
+  min-width: 140px;
+  padding: 8px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
 @keyframes spin {
   from {
     transform: rotate(0deg);

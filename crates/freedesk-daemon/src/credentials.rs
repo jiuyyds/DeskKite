@@ -22,11 +22,24 @@ pub struct StoredSession {
     pub prefer_virtual_display: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SunshineAuth {
+    pub username: String,
+    pub password: String,
+}
+
 pub fn default_session_path() -> PathBuf {
     let base = std::env::var_os("ProgramData")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     base.join("FreeDesk").join("session.dpapi.bin")
+}
+
+pub fn default_sunshine_auth_path() -> PathBuf {
+    let base = std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("FreeDesk").join("sunshine.dpapi.bin")
 }
 
 pub fn dpapi_protect(plaintext: &[u8]) -> Result<Vec<u8>, String> {
@@ -121,6 +134,27 @@ pub fn clear_session(path: &Path) -> Result<(), String> {
         fs::remove_file(path).map_err(|e| format!("remove session failed: {e}"))?;
     }
     Ok(())
+}
+
+pub fn save_sunshine_auth(path: &Path, auth: &SunshineAuth) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
+    }
+    let json = serde_json::to_vec(auth).map_err(|e| format!("serialize sunshine auth: {e}"))?;
+    let encrypted = dpapi_protect(&json)?;
+    fs::write(path, encrypted).map_err(|e| format!("write sunshine auth: {e}"))?;
+    Ok(())
+}
+
+pub fn load_sunshine_auth(path: &Path) -> Result<Option<SunshineAuth>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let encrypted = fs::read(path).map_err(|e| format!("read sunshine auth: {e}"))?;
+    let plain = dpapi_unprotect(&encrypted)?;
+    let auth =
+        serde_json::from_slice(&plain).map_err(|e| format!("parse sunshine auth: {e}"))?;
+    Ok(Some(auth))
 }
 
 #[cfg(test)]

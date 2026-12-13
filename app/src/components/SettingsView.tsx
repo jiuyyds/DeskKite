@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { LogOut } from "lucide-react";
 import { api } from "../tauriApi";
 import type { DaemonStatus } from "../types";
@@ -15,6 +16,10 @@ export function SettingsView({
   onStatusChange,
   onLogout,
 }: SettingsViewProps) {
+  const [sunshineUser, setSunshineUser] = useState("");
+  const [sunshinePass, setSunshinePass] = useState("");
+  const [sunshineMsg, setSunshineMsg] = useState<string | null>(null);
+
   async function toggleKeepAwake(enabled: boolean) {
     onStatusChange({ ...status, keep_awake: enabled });
     await api.setKeepAwake(enabled);
@@ -23,6 +28,18 @@ export function SettingsView({
   async function toggleVirtualDisplay(prefer: boolean) {
     onStatusChange({ ...status, prefer_virtual_display: prefer });
     await api.setPreferVirtualDisplay(prefer);
+  }
+
+  async function handleSaveSunshineAuth(e: React.FormEvent) {
+    e.preventDefault();
+    setSunshineMsg(null);
+    try {
+      await api.configureSunshineAuth(sunshineUser, sunshinePass);
+      setSunshinePass("");
+      setSunshineMsg("已使用 Windows DPAPI 加密保存，后续同账号/配对码可自动放行 PIN。");
+    } catch (err) {
+      setSunshineMsg(`保存失败：${String(err)}`);
+    }
   }
 
   return (
@@ -95,6 +112,33 @@ export function SettingsView({
           </div>
           <span className="pill-static">远端出声 · 本地静音</span>
         </div>
+      </section>
+
+      <section className="settings-group">
+        <h3>本机 Sunshine / Apollo 自动配对凭证</h3>
+        <p className="muted small">
+          保存本机 Sunshine/Apollo Web 控制台账号密码后，当其他设备通过虚拟局域网发起配对时可自动放行 PIN 码，无需人工去浏览器输入。
+        </p>
+        <form onSubmit={handleSaveSunshineAuth} className="sunshine-auth-form">
+          <input
+            type="text"
+            placeholder="Web UI 用户名"
+            value={sunshineUser}
+            onChange={(e) => setSunshineUser(e.target.value)}
+            required
+          />
+          <input
+            type="password"
+            placeholder="Web UI 密码"
+            value={sunshinePass}
+            onChange={(e) => setSunshinePass(e.target.value)}
+            required
+          />
+          <button type="submit" className="btn-secondary">
+            加密保存
+          </button>
+        </form>
+        {sunshineMsg && <div className="alert info">{sunshineMsg}</div>}
       </section>
 
       <section className="settings-group">

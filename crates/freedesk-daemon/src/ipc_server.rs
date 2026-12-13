@@ -1,16 +1,25 @@
 use std::sync::Arc;
 
 use freedesk_core::api::{ApiClient, AuthSessionResponse, PatchDeviceRequest, RegisterDeviceRequest};
-use freedesk_core::ipc::{DaemonStatus, IpcRequest, IpcResponse, MeshPeerStatus};
+use freedesk_core::ipc::{
+    DaemonStatus, IpcRequest, IpcResponse, MeshPeerStatus, RuntimeStatus,
+};
 use freedesk_core::NAMED_PIPE_PATH;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::ServerOptions;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tracing::{error, info, warn};
 
-use crate::credentials::{clear_session, default_session_path, save_session, StoredSession};
+use crate::controller::StreamManager;
+use crate::credentials::{
+    clear_session, default_session_path, default_sunshine_auth_path, load_sunshine_auth,
+    save_session, save_sunshine_auth, StoredSession, SunshineAuth,
+};
 use crate::display::probe_active_displays;
+use crate::easytier::EasyTierManager;
 use crate::power::set_keep_awake;
+use crate::runtime_paths::RuntimePaths;
+use crate::sunshine;
 
 #[derive(Debug)]
 pub struct DaemonState {
@@ -20,6 +29,8 @@ pub struct DaemonState {
     pub virtual_ip: Option<String>,
     pub active_controlled_by: Option<String>,
     pub mesh_peers: Vec<MeshPeerStatus>,
+    pub active_mesh_secret: Option<String>,
+    pub easytier_error: Option<String>,
 }
 
 impl DaemonState {
@@ -55,7 +66,64 @@ impl DaemonState {
     }
 }
 
-pub async fn run_named_pipe_server(state: Arc<RwLock<DaemonState>>) -> Result<(), String> {
+#[derive(Clone)]
+pub struct DaemonContext {
+    pub state: Arc<RwLock<DaemonState>>,
+    pub easy: Arc<Mutex<EasyTierManager>>,
+    pub stream: Arc<Mutex<StreamManager>>,
+    pub paths: RuntimePaths,
+    pub is_service_mode: bool,
+}
+
+pub async fn start_account_mesh_if_possible(ctx: &DaemonContext) {
+    let (api, token, mesh, dev_name) = {
+        let guard = ctx.state.read().await;
+        (
+            guard.api.clone(),
+            guard.access_token.clone(),
+            guard.session.as_ref().map(|s| s.mesh.clone()),
+            guard
+                .session
+                .as_ref()
+                .map(|s| s.device_name.clone())
+                .unwrap_or_else(|| {
+                    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WINDOWS-PC".into())
+                }),
+        )
+    };
+
+    let Some(mesh) = mesh else {
+        return;
+    };
+
+    let peer_uris = if let Some(t) = token {
+        match api.network_bootstrap(&t).await {
+            Ok(b) => b.public_nodes.into_iter().map(|n| n.uri).collect(),
+            Err(_) => vec!["tcp://public.easytier.top:11010".to_string()],
+        }
+    } else {
+        vec!["tcp://public.easytier.top:11010".to_string()]
+    };
+
+    let mut easy = ctx.easy.lock().await;
+    match easy
+        .start(mesh.network_name, mesh.network_secret.clone(), dev_name, peer_uris)
+        .await
+    {
+        Ok(()) => {
+            let mut guard = ctx.state.write().await;
+            guard.active_mesh_secret = Some(mesh.network_secret);
+            guard.easytier_error = None;
+        }
+        Err(e) => {
+            warn!("EasyTier start skipped/failed: {e}");
+            let mut guard = ctx.state.write().await;
+            guard.easytier_error = Some(e);
+        }
+    }
+}
+
+pub async fn run_named_pipe_server(ctx: DaemonContext) -> Result<(), String> {
     let mut server = ServerOptions::new()
         .first_pipe_instance(true)
         .create(NAMED_PIPE_PATH)
@@ -73,7 +141,7 @@ pub async fn run_named_pipe_server(state: Arc<RwLock<DaemonState>>) -> Result<()
             .create(NAMED_PIPE_PATH)
             .map_err(|e| format!("failed to recreate named pipe instance: {e}"))?;
 
-        let st = Arc::clone(&state);
+        let c = ctx.clone();
         tokio::spawn(async move {
             let (reader, mut writer) = tokio::io::split(connected);
             let mut lines = BufReader::new(reader).lines();
@@ -83,7 +151,7 @@ pub async fn run_named_pipe_server(state: Arc<RwLock<DaemonState>>) -> Result<()
                     continue;
                 }
                 let resp = match serde_json::from_str::<IpcRequest>(&line) {
-                    Ok(req) => handle_request(&st, req).await,
+                    Ok(req) => handle_request(&c, req).await,
                     Err(e) => IpcResponse::Error {
                         code: "BAD_REQUEST".to_string(),
                         message: e.to_string(),
@@ -101,7 +169,7 @@ pub async fn run_named_pipe_server(state: Arc<RwLock<DaemonState>>) -> Result<()
 }
 
 async fn complete_auth_session(
-    state: &Arc<RwLock<DaemonState>>,
+    ctx: &DaemonContext,
     api: ApiClient,
     auth: AuthSessionResponse,
     device_id: String,
@@ -147,19 +215,22 @@ async fn complete_auth_session(
     }
     set_keep_awake(true);
 
-    let mut guard = state.write().await;
-    guard.access_token = Some(auth.access_token);
-    guard.session = Some(stored);
-    IpcResponse::Status {
-        status: guard.to_status(),
-    }
+    let status = {
+        let mut guard = ctx.state.write().await;
+        guard.access_token = Some(auth.access_token);
+        guard.session = Some(stored);
+        guard.to_status()
+    };
+
+    start_account_mesh_if_possible(ctx).await;
+    IpcResponse::Status { status }
 }
 
-async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> IpcResponse {
+async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
     match req {
         IpcRequest::Ping => IpcResponse::Pong,
         IpcRequest::GetStatus => {
-            let guard = state.read().await;
+            let guard = ctx.state.read().await;
             IpcResponse::Status {
                 status: guard.to_status(),
             }
@@ -171,8 +242,150 @@ async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> Ip
                 message,
             },
         },
+        IpcRequest::GetRuntimeStatus => {
+            let sunshine_info = sunshine::probe_local_sunshine().await.ok();
+            let sunshine_credentials_saved = load_sunshine_auth(&default_sunshine_auth_path())
+                .ok()
+                .flatten()
+                .is_some();
+
+            let (active_stream_target, active_quality_tier, last_probe_mbps, last_probe_rtt_ms) = {
+                let st = ctx.stream.lock().await;
+                match &st.active {
+                    Some(a) => (
+                        Some(a.target_name.clone()),
+                        Some(a.current_tier.clone()),
+                        Some(a.last_probe_mbps),
+                        Some(a.last_probe_rtt_ms),
+                    ),
+                    None => (None, None, None, None),
+                }
+            };
+
+            let easytier_error = { ctx.state.read().await.easytier_error.clone() };
+            IpcResponse::RuntimeStatus {
+                runtime: RuntimeStatus {
+                    easytier_ready: ctx.paths.easytier_ready(),
+                    moonlight_ready: ctx.paths.moonlight_ready(),
+                    sunshine_online: sunshine_info.is_some(),
+                    sunshine_hostname: sunshine_info.map(|s| s.hostname),
+                    sunshine_credentials_saved,
+                    is_elevated_or_service: ctx.is_service_mode,
+                    active_stream_target,
+                    active_quality_tier,
+                    last_probe_mbps,
+                    last_probe_rtt_ms,
+                    easytier_error,
+                },
+            }
+        }
+        IpcRequest::ConfigureSunshineAuth { username, password } => {
+            if username.trim().is_empty() || password.is_empty() {
+                return IpcResponse::Error {
+                    code: "INVALID_INPUT".to_string(),
+                    message: "Sunshine/Apollo 用户名和密码不能为空".to_string(),
+                };
+            }
+            match save_sunshine_auth(
+                &default_sunshine_auth_path(),
+                &SunshineAuth {
+                    username: username.trim().to_string(),
+                    password,
+                },
+            ) {
+                Ok(()) => IpcResponse::Ok,
+                Err(message) => IpcResponse::Error {
+                    code: "SAVE_FAILED".to_string(),
+                    message,
+                },
+            }
+        }
+        IpcRequest::StartMesh {
+            network_name,
+            network_secret,
+            peer_uris,
+            hostname,
+        } => {
+            let host = hostname
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WINDOWS-PC".into())
+                });
+            let mut easy = ctx.easy.lock().await;
+            match easy
+                .start(network_name, network_secret.clone(), host, peer_uris)
+                .await
+            {
+                Ok(()) => {
+                    let mut guard = ctx.state.write().await;
+                    guard.active_mesh_secret = Some(network_secret);
+                    guard.easytier_error = None;
+                    IpcResponse::Ok
+                }
+                Err(message) => {
+                    let mut guard = ctx.state.write().await;
+                    guard.easytier_error = Some(message.clone());
+                    IpcResponse::Error {
+                        code: "MESH_START_FAILED".to_string(),
+                        message,
+                    }
+                }
+            }
+        }
+        IpcRequest::StopMesh => {
+            {
+                let mut easy = ctx.easy.lock().await;
+                easy.stop().await;
+            }
+            {
+                let mut guard = ctx.state.write().await;
+                guard.virtual_ip = None;
+                guard.mesh_peers.clear();
+                guard.active_mesh_secret = None;
+            }
+            // If logged in, restore account mesh automatically
+            start_account_mesh_if_possible(ctx).await;
+            IpcResponse::Ok
+        }
+        IpcRequest::StartRemoteControl {
+            target_ip,
+            target_name,
+            mesh_secret,
+            quality_mode,
+            force_virtual_display,
+        } => {
+            let peers = { ctx.state.read().await.mesh_peers.clone() };
+            let mut stream = ctx.stream.lock().await;
+            match stream
+                .connect(
+                    target_ip,
+                    target_name,
+                    mesh_secret,
+                    quality_mode,
+                    force_virtual_display,
+                    &peers,
+                )
+                .await
+            {
+                Ok(result) => IpcResponse::StreamConnected { result },
+                Err(message) => IpcResponse::Error {
+                    code: "STREAM_CONNECT_FAILED".to_string(),
+                    message,
+                },
+            }
+        }
+        IpcRequest::SwitchStreamQuality { quality_mode } => {
+            let mut stream = ctx.stream.lock().await;
+            match stream.switch_quality(quality_mode).await {
+                Ok(tier) => IpcResponse::QualityRecommendation { tier },
+                Err(message) => IpcResponse::Error {
+                    code: "SWITCH_QUALITY_FAILED".to_string(),
+                    message,
+                },
+            }
+        }
         IpcRequest::SendEmailOtp { email } => {
-            let api = { state.read().await.api.clone() };
+            let api = { ctx.state.read().await.api.clone() };
             match api.send_email_otp(&email).await {
                 Ok(resp) => IpcResponse::OtpSent {
                     expires_in: resp.expires_in,
@@ -190,7 +403,7 @@ async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> Ip
             code,
             device_name,
         } => {
-            let api = { state.read().await.api.clone() };
+            let api = { ctx.state.read().await.api.clone() };
             let hostname = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WINDOWS-PC".into());
             let dev_name = device_name
                 .filter(|s| !s.trim().is_empty())
@@ -198,7 +411,7 @@ async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> Ip
             let device_id = uuid::Uuid::new_v4().to_string();
 
             match api.verify_email_otp(&email, &code, Some(&device_id)).await {
-                Ok(auth) => complete_auth_session(state, api, auth, device_id, dev_name, hostname).await,
+                Ok(auth) => complete_auth_session(ctx, api, auth, device_id, dev_name, hostname).await,
                 Err(e) => IpcResponse::Error {
                     code: "OTP_VERIFY_FAILED".to_string(),
                     message: e.to_string(),
@@ -210,7 +423,7 @@ async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> Ip
             password,
             device_name,
         } => {
-            let api = { state.read().await.api.clone() };
+            let api = { ctx.state.read().await.api.clone() };
             let hostname = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WINDOWS-PC".into());
             let dev_name = device_name
                 .filter(|s| !s.trim().is_empty())
@@ -218,7 +431,7 @@ async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> Ip
             let device_id = uuid::Uuid::new_v4().to_string();
 
             match api.register(&email, &password).await {
-                Ok(auth) => complete_auth_session(state, api, auth, device_id, dev_name, hostname).await,
+                Ok(auth) => complete_auth_session(ctx, api, auth, device_id, dev_name, hostname).await,
                 Err(e) => IpcResponse::Error {
                     code: "REGISTER_FAILED".to_string(),
                     message: e.to_string(),
@@ -230,7 +443,7 @@ async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> Ip
             password,
             device_name,
         } => {
-            let api = { state.read().await.api.clone() };
+            let api = { ctx.state.read().await.api.clone() };
             let hostname = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WINDOWS-PC".into());
             let dev_name = device_name
                 .filter(|s| !s.trim().is_empty())
@@ -238,7 +451,7 @@ async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> Ip
             let device_id = uuid::Uuid::new_v4().to_string();
 
             match api.login(&email, &password, Some(&device_id)).await {
-                Ok(auth) => complete_auth_session(state, api, auth, device_id, dev_name, hostname).await,
+                Ok(auth) => complete_auth_session(ctx, api, auth, device_id, dev_name, hostname).await,
                 Err(e) => IpcResponse::Error {
                     code: "LOGIN_FAILED".to_string(),
                     message: e.to_string(),
@@ -246,8 +459,16 @@ async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> Ip
             }
         }
         IpcRequest::Logout => {
+            {
+                let mut stream = ctx.stream.lock().await;
+                stream.disconnect().await;
+            }
+            {
+                let mut easy = ctx.easy.lock().await;
+                easy.stop().await;
+            }
             let (api, rt) = {
-                let guard = state.read().await;
+                let guard = ctx.state.read().await;
                 (
                     guard.api.clone(),
                     guard.session.as_ref().map(|s| s.refresh_token.clone()),
@@ -257,14 +478,17 @@ async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> Ip
                 let _ = api.logout(&token).await;
             }
             let _ = clear_session(&default_session_path());
-            let mut guard = state.write().await;
+            let mut guard = ctx.state.write().await;
             guard.session = None;
             guard.access_token = None;
+            guard.virtual_ip = None;
+            guard.mesh_peers.clear();
+            guard.active_mesh_secret = None;
             IpcResponse::Ok
         }
         IpcRequest::ListDevices => {
             let (api, token) = {
-                let guard = state.read().await;
+                let guard = ctx.state.read().await;
                 (guard.api.clone(), guard.access_token.clone())
             };
             let Some(token) = token else {
@@ -286,7 +510,7 @@ async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> Ip
             device_name,
         } => {
             let (api, token) = {
-                let guard = state.read().await;
+                let guard = ctx.state.read().await;
                 (guard.api.clone(), guard.access_token.clone())
             };
             let Some(token) = token else {
@@ -315,7 +539,7 @@ async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> Ip
         }
         IpcRequest::DeleteDevice { device_id } => {
             let (api, token) = {
-                let guard = state.read().await;
+                let guard = ctx.state.read().await;
                 (guard.api.clone(), guard.access_token.clone())
             };
             let Some(token) = token else {
@@ -333,7 +557,7 @@ async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> Ip
             }
         }
         IpcRequest::SetAllowRemote { allow } => {
-            let mut guard = state.write().await;
+            let mut guard = ctx.state.write().await;
             let dev_id = if let Some(ref mut s) = guard.session {
                 s.allow_remote = allow;
                 let _ = save_session(&default_session_path(), s);
@@ -366,7 +590,7 @@ async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> Ip
         }
         IpcRequest::SetKeepAwake { enabled } => {
             set_keep_awake(enabled);
-            let mut guard = state.write().await;
+            let mut guard = ctx.state.write().await;
             if let Some(ref mut s) = guard.session {
                 s.keep_awake = enabled;
                 let _ = save_session(&default_session_path(), s);
@@ -374,7 +598,7 @@ async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> Ip
             IpcResponse::Ok
         }
         IpcRequest::SetPreferVirtualDisplay { prefer } => {
-            let mut guard = state.write().await;
+            let mut guard = ctx.state.write().await;
             let dev_id = if let Some(ref mut s) = guard.session {
                 s.prefer_virtual_display = prefer;
                 let _ = save_session(&default_session_path(), s);
@@ -406,7 +630,11 @@ async fn handle_request(state: &Arc<RwLock<DaemonState>>, req: IpcRequest) -> Ip
             }
         }
         IpcRequest::DisconnectSession => {
-            let mut guard = state.write().await;
+            {
+                let mut stream = ctx.stream.lock().await;
+                stream.disconnect().await;
+            }
+            let mut guard = ctx.state.write().await;
             guard.active_controlled_by = None;
             IpcResponse::Ok
         }

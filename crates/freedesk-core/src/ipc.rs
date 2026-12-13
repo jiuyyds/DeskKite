@@ -48,6 +48,33 @@ pub struct DaemonStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeStatus {
+    pub easytier_ready: bool,
+    pub moonlight_ready: bool,
+    pub sunshine_online: bool,
+    pub sunshine_hostname: Option<String>,
+    pub sunshine_credentials_saved: bool,
+    pub is_elevated_or_service: bool,
+    pub active_stream_target: Option<String>,
+    pub active_quality_tier: Option<QualityTier>,
+    pub last_probe_mbps: Option<f64>,
+    pub last_probe_rtt_ms: Option<f64>,
+    pub easytier_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamConnectResult {
+    pub target_ip: String,
+    pub target_name: String,
+    pub app_name: String,
+    pub tier: QualityTier,
+    pub measured_mbps: f64,
+    pub measured_rtt_ms: f64,
+    pub is_p2p: bool,
+    pub used_virtual_display: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum IpcRequest {
     Ping,
@@ -89,6 +116,28 @@ pub enum IpcRequest {
     SetPreferVirtualDisplay {
         prefer: bool,
     },
+    GetRuntimeStatus,
+    ConfigureSunshineAuth {
+        username: String,
+        password: String,
+    },
+    StartMesh {
+        network_name: String,
+        network_secret: String,
+        peer_uris: Vec<String>,
+        hostname: Option<String>,
+    },
+    StopMesh,
+    StartRemoteControl {
+        target_ip: String,
+        target_name: String,
+        mesh_secret: String,
+        quality_mode: String,
+        force_virtual_display: bool,
+    },
+    SwitchStreamQuality {
+        quality_mode: String,
+    },
     DisconnectSession,
 }
 
@@ -103,6 +152,12 @@ pub enum IpcResponse {
     },
     Status {
         status: DaemonStatus,
+    },
+    RuntimeStatus {
+        runtime: RuntimeStatus,
+    },
+    StreamConnected {
+        result: StreamConnectResult,
     },
     DisplayStatus {
         report: DisplayReport,

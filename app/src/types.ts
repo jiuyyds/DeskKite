@@ -138,8 +138,43 @@ export interface ActiveTempPairing {
   role: "host" | "controller";
   session_token: string;
   mesh_network_name: string;
+  mesh_network_secret: string;
   peer_name: string | null;
   expires_at: number;
+}
+
+export interface QualityTier {
+  id: "ultra" | "high" | "balanced" | "smooth";
+  label: string;
+  width: number;
+  height: number;
+  fps: number;
+  bitrate_kbps: number;
+}
+
+export interface RuntimeStatus {
+  easytier_ready: boolean;
+  moonlight_ready: boolean;
+  sunshine_online: boolean;
+  sunshine_hostname: string | null;
+  sunshine_credentials_saved: boolean;
+  is_elevated_or_service: boolean;
+  active_stream_target: string | null;
+  active_quality_tier: QualityTier | null;
+  last_probe_mbps: number | null;
+  last_probe_rtt_ms: number | null;
+  easytier_error: string | null;
+}
+
+export interface StreamConnectResult {
+  target_ip: string;
+  target_name: string;
+  app_name: string;
+  tier: QualityTier;
+  measured_mbps: number;
+  measured_rtt_ms: number;
+  is_p2p: boolean;
+  used_virtual_display: boolean;
 }
 
 export type QualityMode = "auto" | "ultra" | "high" | "balanced" | "smooth";

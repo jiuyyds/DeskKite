@@ -6,11 +6,12 @@ import {
   Link2,
   Monitor,
   MonitorUp,
+  Play,
   Power,
   ShieldCheck,
 } from "lucide-react";
 import { api } from "../tauriApi";
-import type { TempPairingStatusResponse } from "../types";
+import type { QualityMode, TempPairingStatusResponse } from "../types";
 
 interface TempPairingViewProps {
   defaultHostname: string;
@@ -23,10 +24,14 @@ interface PairingSessionUi {
   role: "host" | "controller";
   sessionToken: string;
   meshNetworkName: string;
+  meshNetworkSecret: string;
   expiresAt: number;
   status: "waiting" | "paired" | "destroyed";
   hostName: string;
+  hostVirtualIp: string | null;
+  hostPreferVirtualDisplay: boolean;
   controllerName: string | null;
+  controllerVirtualIp: string | null;
 }
 
 export function TempPairingView({
@@ -38,8 +43,10 @@ export function TempPairingView({
   const [localAlias, setLocalAlias] = useState(defaultHostname || "我的电脑");
   const [preferVirtualDisplay, setPreferVirtualDisplay] = useState(false);
   const [joinCodeInput, setJoinCodeInput] = useState("");
+  const [qualityMode, setQualityMode] = useState<QualityMode>("auto");
   const [session, setSession] = useState<PairingSessionUi | null>(null);
   const [busy, setBusy] = useState(false);
+  const [startingStream, setStartingStream] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -61,10 +68,14 @@ export function TempPairingView({
           role: st.role,
           sessionToken: active.session_token,
           meshNetworkName: active.mesh_network_name,
+          meshNetworkSecret: active.mesh_network_secret,
           expiresAt: st.expires_at,
           status: st.status,
           hostName: st.host_name,
+          hostVirtualIp: st.host_virtual_ip,
+          hostPreferVirtualDisplay: st.host_prefer_virtual_display,
           controllerName: st.controller_name,
+          controllerVirtualIp: st.controller_virtual_ip,
         });
       } catch {
         // Ignore stale state if server rejected it
@@ -90,12 +101,15 @@ export function TempPairingView({
                 ...prev,
                 status: st.status,
                 hostName: st.host_name,
+                hostVirtualIp: st.host_virtual_ip,
+                hostPreferVirtualDisplay: st.host_prefer_virtual_display,
                 controllerName: st.controller_name,
+                controllerVirtualIp: st.controller_virtual_ip,
               }
             : null,
         );
         if (st.status === "destroyed") {
-          setNotice("对方已断开连接或会话已超时，本次配对码已永久销毁。");
+          setNotice("对方已断开连接或会话已超时，本次配对码与临时虚拟网已永久销毁。");
         }
       } catch {
         // Ignore transient poll errors
@@ -110,16 +124,23 @@ export function TempPairingView({
     setNotice(null);
     setBusy(true);
     try {
-      const resp = await api.createTempPairing(localAlias.trim() || defaultHostname, preferVirtualDisplay);
+      const resp = await api.createTempPairing(
+        localAlias.trim() || defaultHostname,
+        preferVirtualDisplay,
+      );
       setSession({
         code: resp.code,
         role: "host",
         sessionToken: resp.host_token,
         meshNetworkName: resp.mesh.network_name,
+        meshNetworkSecret: resp.mesh.network_secret,
         expiresAt: resp.expires_at,
         status: resp.status,
         hostName: localAlias.trim() || defaultHostname,
+        hostVirtualIp: null,
+        hostPreferVirtualDisplay: preferVirtualDisplay,
         controllerName: null,
+        controllerVirtualIp: null,
       });
     } catch (e) {
       setError(String(e));
@@ -145,16 +166,42 @@ export function TempPairingView({
         role: "controller",
         sessionToken: resp.controller_token,
         meshNetworkName: resp.mesh.network_name,
+        meshNetworkSecret: resp.mesh.network_secret,
         expiresAt: resp.expires_at,
         status: resp.status,
         hostName: resp.host.host_name,
+        hostVirtualIp: resp.host.host_virtual_ip,
+        hostPreferVirtualDisplay: resp.host.prefer_virtual_display,
         controllerName: localAlias.trim() || defaultHostname,
+        controllerVirtualIp: null,
       });
-      await api.openControlToolbar(resp.host.host_name);
     } catch (err) {
       setError(String(err));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleLaunchStream() {
+    if (!session || !session.hostVirtualIp) return;
+    setError(null);
+    setStartingStream(true);
+    try {
+      const res = await api.startRemoteControl({
+        targetIp: session.hostVirtualIp,
+        targetName: session.hostName,
+        meshSecret: session.meshNetworkSecret,
+        qualityMode,
+        forceVirtualDisplay: session.hostPreferVirtualDisplay,
+      });
+      setNotice(
+        `已连接「${res.target_name}」(${res.app_name})：${res.tier.label} · 实测 ${res.measured_mbps} Mbps / ${res.measured_rtt_ms} ms`,
+      );
+      await api.openControlToolbar(session.hostName);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setStartingStream(false);
     }
   }
 
@@ -179,7 +226,7 @@ export function TempPairingView({
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Clipboard may be unavailable in restricted contexts
+      // Ignore clipboard failure
     }
   }
 
@@ -189,7 +236,7 @@ export function TempPairingView({
         <div>
           <h2>{isGuest ? "无登录临时远控" : "一次性配对码远控"}</h2>
           <p className="muted small">
-            6 位英文数字单次有效；任意一方断开连接，配对码与临时密钥立即销毁
+            6 位英文数字单次有效；任意一方断开连接，配对码与临时虚拟网立即销毁
           </p>
         </div>
         {isGuest && onBackToLogin && (
@@ -210,8 +257,8 @@ export function TempPairingView({
               {session.status === "waiting"
                 ? "等待对方输入配对码..."
                 : session.role === "host"
-                  ? `已配对 · 正在被 ${session.controllerName ?? "控制端"} 控制`
-                  : `已配对 · 正在控制 ${session.hostName}`}
+                  ? `已配对 · 正在被 ${session.controllerName ?? "控制端"} 连接`
+                  : `已配对 · 目标 ${session.hostName}`}
             </span>
             <span className="route-chip">临时通道 {session.meshNetworkName}</span>
           </div>
@@ -232,9 +279,39 @@ export function TempPairingView({
             <span className="muted small">
               {session.status === "waiting"
                 ? "把上面 6 位配对码发给对方控制端；成功配对一次后即锁定不可复用"
-                : "任意一方点击下方「断开并销毁」，本次配对码立即作废"}
+                : session.hostVirtualIp
+                  ? `被控端虚拟局域网 IP：${session.hostVirtualIp}`
+                  : "正在等待被控端 EasyTier 分配虚拟局域网 IP（需被控端运行 freedesk-daemon）"}
             </span>
           </div>
+
+          {session.role === "controller" && session.status === "paired" && (
+            <div className="pairing-stream-bar">
+              <select
+                value={qualityMode}
+                onChange={(e) => setQualityMode(e.target.value as QualityMode)}
+              >
+                <option value="auto">自动画质（测速自适应）</option>
+                <option value="ultra">原画 (1080p60)</option>
+                <option value="high">高清 (1080p60)</option>
+                <option value="balanced">均衡 (1080p30)</option>
+                <option value="smooth">流畅保底 (720p30)</option>
+              </select>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={!session.hostVirtualIp || startingStream}
+                onClick={() => void handleLaunchStream()}
+              >
+                <Play size={14} />
+                {startingStream
+                  ? "正在测速并拉起 Moonlight..."
+                  : session.hostVirtualIp
+                    ? "立即启动高清控屏"
+                    : "等待对方虚拟 IP..."}
+              </button>
+            </div>
+          )}
 
           <div className="pairing-active-actions">
             {session.role === "controller" && (
@@ -343,7 +420,7 @@ export function TempPairingView({
                 />
               </label>
               <button type="submit" className="btn-primary full-width" disabled={busy}>
-                {busy ? "正在配对建连..." : "立即配对并开始控制"}
+                {busy ? "正在配对建连..." : "立即配对并加入临时通道"}
               </button>
             </form>
           )}

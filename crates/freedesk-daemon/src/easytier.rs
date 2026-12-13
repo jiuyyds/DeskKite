@@ -52,11 +52,137 @@ impl EasyTierProcess {
         Ok(Self { child: Some(child) })
     }
 
+    pub fn is_running(&mut self) -> bool {
+        match self.child.as_mut() {
+            Some(c) => matches!(c.try_wait(), Ok(None)),
+            None => false,
+        }
+    }
+
     pub async fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
             let _ = child.kill().await;
             let _ = child.wait().await;
         }
+    }
+}
+
+pub struct EasyTierManager {
+    pub core_bin: PathBuf,
+    pub cli_bin: PathBuf,
+    pub rpc_portal: String,
+    process: Option<EasyTierProcess>,
+    current_network_name: Option<String>,
+}
+
+impl EasyTierManager {
+    pub fn new(core_bin: PathBuf, cli_bin: PathBuf) -> Self {
+        Self {
+            core_bin,
+            cli_bin,
+            rpc_portal: "127.0.0.1:15888".to_string(),
+            process: None,
+            current_network_name: None,
+        }
+    }
+
+    pub fn is_active(&mut self) -> bool {
+        self.process.as_mut().is_some_and(|p| p.is_running())
+    }
+
+    pub async fn start(
+        &mut self,
+        network_name: String,
+        network_secret: String,
+        hostname: String,
+        peer_uris: Vec<String>,
+    ) -> Result<(), String> {
+        if self.current_network_name.as_deref() == Some(network_name.as_str()) && self.is_active()
+        {
+            return Ok(());
+        }
+
+        self.stop().await;
+
+        let cfg = EasyTierConfig {
+            core_bin: self.core_bin.clone(),
+            cli_bin: self.cli_bin.clone(),
+            network_name: network_name.clone(),
+            network_secret,
+            hostname,
+            peer_uris,
+            rpc_portal: self.rpc_portal.clone(),
+        };
+        let proc = EasyTierProcess::spawn(&cfg)?;
+        self.process = Some(proc);
+        self.current_network_name = Some(network_name);
+        Ok(())
+    }
+
+    pub async fn stop(&mut self) {
+        if let Some(mut p) = self.process.take() {
+            p.stop().await;
+        }
+        self.current_network_name = None;
+    }
+
+    pub async fn query_local_ipv4(&self) -> Result<Option<String>, String> {
+        if !self.cli_bin.exists() {
+            return Ok(None);
+        }
+        let out = Command::new(&self.cli_bin)
+            .arg("-p")
+            .arg(&self.rpc_portal)
+            .arg("-o")
+            .arg("json")
+            .arg("node")
+            .output()
+            .await
+            .map_err(|e| format!("easytier-cli node failed: {e}"))?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        Ok(parse_easytier_node_ipv4(&text))
+    }
+
+    pub async fn query_peers(&self) -> Result<Vec<MeshPeerStatus>, String> {
+        if !self.cli_bin.exists() {
+            return Ok(Vec::new());
+        }
+        let out = Command::new(&self.cli_bin)
+            .arg("-p")
+            .arg(&self.rpc_portal)
+            .arg("-o")
+            .arg("json")
+            .arg("peer")
+            .output()
+            .await
+            .map_err(|e| format!("easytier-cli peer failed: {e}"))?;
+        if !out.status.success() {
+            return Ok(Vec::new());
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        parse_easytier_peer_json(&text)
+    }
+}
+
+pub fn parse_easytier_node_ipv4(json_str: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(json_str).ok()?;
+    let raw = val
+        .get("ipv4_addr")
+        .or_else(|| val.get("ipv4"))
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            val.get("ipv4_addr")
+                .and_then(|v| v.get("addr"))
+                .and_then(|v| v.as_str())
+        })?;
+    let ip = raw.split('/').next()?.trim();
+    if ip.is_empty() || ip == "0.0.0.0" {
+        None
+    } else {
+        Some(ip.to_string())
     }
 }
 
@@ -115,7 +241,13 @@ pub fn parse_easytier_peer_json(json_str: &str) -> Result<Vec<MeshPeerStatus>, S
             .trim()
             .parse::<f64>()
             .ok()
-            .map(|v| if v <= 1.0 && !item.loss_rate.contains('%') { v * 100.0 } else { v });
+            .map(|v| {
+                if v <= 1.0 && !item.loss_rate.contains('%') {
+                    v * 100.0
+                } else {
+                    v
+                }
+            });
 
         peers.push(MeshPeerStatus {
             ipv4,
@@ -148,5 +280,14 @@ mod tests {
         assert!(!peers[1].is_p2p);
         assert_eq!(peers[1].latency_ms, Some(72.0));
         assert_eq!(peers[1].loss_rate_pct, Some(0.5));
+    }
+
+    #[test]
+    fn parses_easytier_node_ipv4() {
+        assert_eq!(
+            parse_easytier_node_ipv4(r#"{"ipv4_addr":"10.144.0.5/24","hostname":"PC"}"#),
+            Some("10.144.0.5".to_string())
+        );
+        assert_eq!(parse_easytier_node_ipv4(r#"{"ipv4_addr":""}"#), None);
     }
 }

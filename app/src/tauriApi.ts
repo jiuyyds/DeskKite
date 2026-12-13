@@ -6,6 +6,10 @@ import type {
   DeviceRecord,
   DisplayReport,
   OtpSentResult,
+  QualityMode,
+  QualityTier,
+  RuntimeStatus,
+  StreamConnectResult,
   TempPairingCreateResponse,
   TempPairingDestroyResponse,
   TempPairingJoinResponse,
@@ -14,6 +18,25 @@ import type {
 
 export const api = {
   getBootstrap: () => invoke<AppBootstrapState>("get_bootstrap"),
+  getRuntimeStatus: () => invoke<RuntimeStatus>("get_runtime_status"),
+  configureSunshineAuth: (username: string, password: string) =>
+    invoke<void>("configure_sunshine_auth", { username, password }),
+  startRemoteControl: (params: {
+    targetIp: string;
+    targetName: string;
+    meshSecret: string | null;
+    qualityMode: QualityMode;
+    forceVirtualDisplay: boolean;
+  }) =>
+    invoke<StreamConnectResult>("start_remote_control", {
+      targetIp: params.targetIp,
+      targetName: params.targetName,
+      meshSecret: params.meshSecret,
+      qualityMode: params.qualityMode,
+      forceVirtualDisplay: params.forceVirtualDisplay,
+    }),
+  switchStreamQuality: (qualityMode: QualityMode) =>
+    invoke<QualityTier>("switch_stream_quality", { qualityMode }),
   sendEmailOtp: (email: string) => invoke<OtpSentResult>("send_email_otp", { email }),
   loginWithOtp: (email: string, code: string, deviceName: string | null) =>
     invoke<DaemonStatus>("login_with_otp", { email, code, deviceName }),
