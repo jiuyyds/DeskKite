@@ -1,0 +1,152 @@
+#![allow(dead_code)]
+use std::path::PathBuf;
+use std::process::Stdio;
+
+use freedesk_core::ipc::MeshPeerStatus;
+use serde::Deserialize;
+use tokio::process::{Child, Command};
+
+#[derive(Debug, Clone)]
+pub struct EasyTierConfig {
+    pub core_bin: PathBuf,
+    pub cli_bin: PathBuf,
+    pub network_name: String,
+    pub network_secret: String,
+    pub hostname: String,
+    pub peer_uris: Vec<String>,
+    pub rpc_portal: String,
+}
+
+pub struct EasyTierProcess {
+    child: Option<Child>,
+}
+
+impl EasyTierProcess {
+    pub fn spawn(cfg: &EasyTierConfig) -> Result<Self, String> {
+        if !cfg.core_bin.exists() {
+            return Err(format!(
+                "easytier-core binary not found at {}",
+                cfg.core_bin.display()
+            ));
+        }
+        let mut cmd = Command::new(&cfg.core_bin);
+        cmd.arg("--network-name")
+            .arg(&cfg.network_name)
+            .arg("--network-secret")
+            .arg(&cfg.network_secret)
+            .arg("--hostname")
+            .arg(&cfg.hostname)
+            .arg("-d")
+            .arg("--rpc-portal")
+            .arg(&cfg.rpc_portal)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        for uri in &cfg.peer_uris {
+            cmd.arg("--peers").arg(uri);
+        }
+
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("failed to spawn easytier-core: {e}"))?;
+        Ok(Self { child: Some(child) })
+    }
+
+    pub async fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RawEasyTierPeer {
+    #[serde(default)]
+    ipv4: String,
+    #[serde(default)]
+    hostname: String,
+    #[serde(default)]
+    cost: String,
+    #[serde(default)]
+    lat_ms: String,
+    #[serde(default)]
+    loss_rate: String,
+}
+
+pub fn parse_easytier_peer_json(json_str: &str) -> Result<Vec<MeshPeerStatus>, String> {
+    let raw: Vec<RawEasyTierPeer> =
+        serde_json::from_str(json_str).map_err(|e| format!("invalid easytier json: {e}"))?;
+
+    let mut peers = Vec::with_capacity(raw.len());
+    for item in raw {
+        let ipv4 = item
+            .ipv4
+            .split('/')
+            .next()
+            .unwrap_or(&item.ipv4)
+            .trim()
+            .to_string();
+        if ipv4.is_empty() {
+            continue;
+        }
+        let lower_cost = item.cost.trim().to_ascii_lowercase();
+        let is_p2p = lower_cost == "p2p" || lower_cost == "local";
+        let route_label = if is_p2p {
+            "P2P直连".to_string()
+        } else if item.cost.trim().is_empty() {
+            "未知".to_string()
+        } else {
+            format!("中继 ({})", item.cost.trim())
+        };
+
+        let latency_ms = item
+            .lat_ms
+            .trim()
+            .trim_end_matches("ms")
+            .trim()
+            .parse::<f64>()
+            .ok();
+
+        let loss_rate_pct = item
+            .loss_rate
+            .trim()
+            .trim_end_matches('%')
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .map(|v| if v <= 1.0 && !item.loss_rate.contains('%') { v * 100.0 } else { v });
+
+        peers.push(MeshPeerStatus {
+            ipv4,
+            hostname: item.hostname,
+            is_p2p,
+            route_label,
+            latency_ms,
+            loss_rate_pct,
+        });
+    }
+
+    Ok(peers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_easytier_cli_peer_json() {
+        let sample = r#"[
+            {"ipv4":"10.144.0.10/24","hostname":"HOME-PC","cost":"p2p","lat_ms":"16.4","loss_rate":"0.00%"},
+            {"ipv4":"10.144.0.11/24","hostname":"OFFICE-LAPTOP","cost":"relay","lat_ms":"72.0ms","loss_rate":"0.5%"}
+        ]"#;
+        let peers = parse_easytier_peer_json(sample).unwrap();
+        assert_eq!(peers.len(), 2);
+        assert_eq!(peers[0].ipv4, "10.144.0.10");
+        assert!(peers[0].is_p2p);
+        assert_eq!(peers[0].latency_ms, Some(16.4));
+        assert!(!peers[1].is_p2p);
+        assert_eq!(peers[1].latency_ms, Some(72.0));
+        assert_eq!(peers[1].loss_rate_pct, Some(0.5));
+    }
+}
