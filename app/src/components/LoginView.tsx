@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { KeyRound, Link2, Mail, Monitor, ShieldCheck } from "lucide-react";
+import { KeyRound, Link2, Mail, ShieldCheck } from "lucide-react";
+import appIcon from "../assets/app-icon.png";
 import { SUPPORTED_LOCALES, useI18n, type LocaleCode } from "../i18n";
 import { api } from "../tauriApi";
 import type { DaemonStatus } from "../types";
@@ -114,11 +115,9 @@ export function LoginView({
     <div className="login-page">
       <div className="login-card">
         <div className="brand-header">
-          <div className="brand-logo">
-            <Monitor size={24} />
-          </div>
-          <div>
-            <h1>FreeDesk</h1>
+          <img src={appIcon} alt="DeskKite" className="brand-logo-img" />
+          <div className="brand-copy">
+            <h1>DeskKite</h1>
             <p className="muted">{t("tagline")}</p>
           </div>
           <select
@@ -173,30 +172,32 @@ export function LoginView({
           </label>
 
           {tab === "otp" ? (
-            <label className="field">
-              <span>{t("otpLabel")}</span>
-              <div className="otp-row">
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  placeholder={t("otpPlaceholder")}
-                  value={code}
-                  onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
-                  required
-                />
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  disabled={busy || cooldown > 0}
-                  onClick={handleSendOtp}
-                >
-                  {cooldown > 0 ? t("resendIn", { s: cooldown }) : t("sendOtp")}
-                </button>
-              </div>
-            </label>
+            <div key="otp" className="panel-fade">
+              <label className="field">
+                <span>{t("otpLabel")}</span>
+                <div className="otp-row">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    placeholder={t("otpPlaceholder")}
+                    value={code}
+                    onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={busy || cooldown > 0}
+                    onClick={handleSendOtp}
+                  >
+                    {cooldown > 0 ? t("resendIn", { s: cooldown }) : t("sendOtp")}
+                  </button>
+                </div>
+              </label>
+            </div>
           ) : (
-            <>
+            <div key="password" className="panel-fade panel-stack">
               <div className="submode-row">
                 <button
                   type="button"
@@ -225,7 +226,7 @@ export function LoginView({
                   required
                 />
               </label>
-            </>
+            </div>
           )}
 
           <label className="field">

@@ -65,6 +65,7 @@ export function SettingsView({
           </div>
           <input
             type="checkbox"
+            className="toggle-switch"
             checked={status.keep_awake}
             onChange={(e) => void toggleKeepAwake(e.target.checked)}
           />
@@ -94,6 +95,7 @@ export function SettingsView({
           </div>
           <input
             type="checkbox"
+            className="toggle-switch"
             checked={status.prefer_virtual_display}
             onChange={(e) => void toggleVirtualDisplay(e.target.checked)}
           />

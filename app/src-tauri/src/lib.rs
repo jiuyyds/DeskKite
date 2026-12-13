@@ -635,7 +635,7 @@ async fn open_remote_viewer(
         measured_rtt_ms,
     );
     let window = WebviewWindowBuilder::new(&app, "viewer", WebviewUrl::App(url.into()))
-        .title(format!("FreeDesk — {target_name}"))
+        .title(format!("DeskKite — {target_name}"))
         .inner_size(1280.0, 760.0)
         .min_inner_size(640.0, 400.0)
         .resizable(true)
@@ -905,7 +905,7 @@ async fn open_control_toolbar(app: AppHandle, target_name: String) -> Result<(),
     }
     let url = format!("index.html#toolbar?target={}", url_encode_component(&target_name));
     WebviewWindowBuilder::new(&app, "toolbar", WebviewUrl::App(url.into()))
-        .title("FreeDesk 工具条")
+        .title("DeskKite 工具条")
         .inner_size(520.0, 44.0)
         .decorations(false)
         .always_on_top(true)
@@ -929,7 +929,7 @@ async fn open_controlled_notice(app: AppHandle, controller_name: String) -> Resu
         url_encode_component(&controller_name)
     );
     WebviewWindowBuilder::new(&app, "controlled-notice", WebviewUrl::App(url.into()))
-        .title("FreeDesk 被控提示")
+        .title("DeskKite 被控提示")
         .inner_size(400.0, 46.0)
         .decorations(false)
         .always_on_top(true)
@@ -969,13 +969,13 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AppState::new())
         .setup(|app| {
-            let show_item = MenuItem::with_id(app, "show", "打开 FreeDesk", true, None::<&str>)?;
+            let show_item = MenuItem::with_id(app, "show", "打开 DeskKite", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("FreeDesk")
+                .tooltip("DeskKite")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
@@ -1047,5 +1047,5 @@ pub fn run() {
             get_install_language,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running FreeDesk application");
+        .expect("error while running DeskKite application");
 }

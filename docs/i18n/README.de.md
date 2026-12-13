@@ -1,19 +1,19 @@
 <div align="center">
 
-<img src="../../app/src-tauri/icons/icon.png" width="96" height="96" alt="FreeDesk" />
+<img src="../../app/src-tauri/icons/icon.png" width="96" height="96" alt="DeskKite" />
 
-<h1>FreeDesk</h1>
+<h1>DeskKite</h1>
 
 <p><strong>Quelloffen · Werbefrei · Ohne PIN · Nativer Ultra-HD-Remote-Desktop mit niedriger Latenz</strong></p>
 
-[![Latest Release](https://img.shields.io/github/v/release/jiuyyds/FreeDesk?include_prereleases&style=flat-square&color=2563eb&label=Release)](https://github.com/jiuyyds/FreeDesk/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/jiuyyds/DeskKite?include_prereleases&style=flat-square&color=2563eb&label=Release)](https://github.com/jiuyyds/DeskKite/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-orange?style=flat-square)](../../LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/jiuyyds/FreeDesk/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/jiuyyds/DeskKite/releases/latest)
 [![Engine](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%20v2-DEA584?style=flat-square&logo=rust)](../../Cargo.toml)
 [![Streaming](https://img.shields.io/badge/Stream-DXGI%20%2B%20H.264%20MFT%20%2B%20WebCodecs-10B981?style=flat-square)](../../crates/freedesk-daemon/src/native_stream/mod.rs)
 [![Mesh](https://img.shields.io/badge/Mesh-EasyTier%20P2P-6366F1?style=flat-square)](../../crates/freedesk-daemon/src/easytier.rs)
 [![Languages](https://img.shields.io/badge/i18n-8%20Languages-EC4899?style=flat-square)](./README.en.md)
-[![Downloads](https://img.shields.io/github/downloads/jiuyyds/FreeDesk/total?style=flat-square&color=16a34a&label=Downloads)](https://github.com/jiuyyds/FreeDesk/releases)
+[![Downloads](https://img.shields.io/github/downloads/jiuyyds/DeskKite/total?style=flat-square&color=16a34a&label=Downloads)](https://github.com/jiuyyds/DeskKite/releases)
 
 <p>
   <a href="../../README.md">简体中文</a> ·
@@ -41,7 +41,7 @@
 
 ---
 
-**FreeDesk** ist ein quelloffener, werbefreier, bidirektionaler Remote-Desktop-Client für Entwickler, Homeoffice und unkomplizierten Support für Familie und Freunde. Ein einziges `~30,7 MB` großes Windows-Installationsprogramm vereint **Controller und Host**: eine reine Rust-H.264-Streaming-Engine, einen hardwarebeschleunigten `WebCodecs`-Viewer, verschlüsseltes `EasyTier`-P2P-Mesh-Networking und einen `LocalSystem`-Windows-Dienst — **ohne externe Streaming-Tools, ohne Portweiterleitung und ohne 4-stellige PIN-Codes**, selbst auf dem Sperrbildschirm und bei UAC-Dialogen.
+**DeskKite** ist ein quelloffener, werbefreier, bidirektionaler Remote-Desktop-Client für Entwickler, Homeoffice und unkomplizierten Support für Familie und Freunde. Ein einziges `~30,7 MB` großes Windows-Installationsprogramm vereint **Controller und Host**: eine reine Rust-H.264-Streaming-Engine, einen hardwarebeschleunigten `WebCodecs`-Viewer, verschlüsseltes `EasyTier`-P2P-Mesh-Networking und einen `LocalSystem`-Windows-Dienst — **ohne externe Streaming-Tools, ohne Portweiterleitung und ohne 4-stellige PIN-Codes**, selbst auf dem Sperrbildschirm und bei UAC-Dialogen.
 
 ---
 
@@ -78,7 +78,7 @@
 <a id="comparison"></a>
 ## 📊 Vergleich
 
-| Merkmal | **FreeDesk** | Kommerzielle Tools (Gratis) | Manuelles Sunshine + Moonlight |
+| Merkmal | **DeskKite** | Kommerzielle Tools (Gratis) | Manuelles Sunshine + Moonlight |
 | :--- | :---: | :---: | :---: |
 | **Open Source / Keine Werbung** | ✅ GPL-3.0 | ❌ Oft gedrosselt oder mit Werbung | ✅ Open Source (mehrere Tools) |
 | **Zero-Config-Erlebnis** | ✅ Ein Installer, ohne PIN/IP | ✅ Einfach | ❌ Manuelles VPN, Zertifikate, PIN |
@@ -133,7 +133,7 @@ flowchart TB
 - **GPU (Empfohlen)**: NVIDIA / Intel / AMD GPU mit Media Foundation H.264 Hardware-Encoder (Software-Fallback vorhanden)
 
 ### Aktuelle Version (`v0.1.0`)
-1. Installer unter [GitHub Releases](https://github.com/jiuyyds/FreeDesk/releases/latest) herunterladen (Direktlink: [FreeDesk_0.1.0_x64-setup.exe](https://github.com/jiuyyds/FreeDesk/releases/latest/download/FreeDesk_0.1.0_x64-setup.exe)).
+1. Installer unter [GitHub Releases](https://github.com/jiuyyds/DeskKite/releases/latest) herunterladen (Direktlink: [FreeDesk_0.1.0_x64-setup.exe](https://github.com/jiuyyds/DeskKite/releases/latest/download/FreeDesk_0.1.0_x64-setup.exe)).
 2. Setup starten, Sprache wählen (8 Sprachen), UAC mit **Ja** bestätigen — `FreeDeskService` wird automatisch installiert und gestartet.
 
 | Datei | Version | Größe | SHA-256 |
@@ -146,7 +146,7 @@ flowchart TB
 ## 🚀 Schnellstart
 
 ### Modus 1: Unbeaufsichtigter Zugriff über dasselbe Konto
-1. **FreeDesk** auf beiden Windows-PCs installieren und starten.
+1. **DeskKite** auf beiden Windows-PCs installieren und starten.
 2. Mit derselben E-Mail-Adresse (per **E-Mail-OTP** oder **Passwort**) anmelden und Gerätenamen vergeben.
 3. Sobald der Ziel-PC unter **Meine Geräte** grün als online erscheint, auf **Desktop steuern** klicken.
 
@@ -163,8 +163,8 @@ flowchart TB
 **Voraussetzungen**: Rust 1.80+, Node.js 20+, Windows 10/11 SDK mit MSVC Build Tools.
 
 ```powershell
-git clone https://github.com/jiuyyds/FreeDesk.git
-cd FreeDesk
+git clone https://github.com/jiuyyds/DeskKite.git
+cd DeskKite
 
 cd app
 npm install
@@ -174,7 +174,7 @@ cd ..
 .\scripts\build-installer.ps1
 ```
 
-Ausgabepfad: `app\src-tauri\target\release\bundle\nsis\FreeDesk_0.1.0_x64-setup.exe`.
+Ausgabepfad: `app\src-tauri\target\release\bundle\nsis\DeskKite_0.1.0_x64-setup.exe`.
 
 ---
 

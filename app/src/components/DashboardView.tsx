@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import {
   Activity,
   Laptop,
@@ -229,6 +229,7 @@ export function DashboardView({
             <span>{t("allowRemoteSwitch")}</span>
             <input
               type="checkbox"
+              className="toggle-switch"
               checked={status.allow_remote}
               onChange={(e) => handleToggleAllowRemote(e.target.checked)}
             />
@@ -283,7 +284,7 @@ export function DashboardView({
         </div>
       ) : (
         <div className="device-grid">
-          {devices.map((dev) => {
+          {devices.map((dev, idx) => {
             const isSelf = dev.id === status.device_id;
             const seen = formatLastSeen(dev.last_seen_at, t);
             const peer =
@@ -292,7 +293,11 @@ export function DashboardView({
             const online = isSelf || Boolean(peer) || seen.isOnline;
 
             return (
-              <div key={dev.id} className={`device-card ${online ? "is-online" : "is-offline"}`}>
+              <div
+                key={dev.id}
+                className={`device-card ${online ? "is-online" : "is-offline"}`}
+                style={{ "--card-idx": Math.min(idx, 8) } as CSSProperties}
+              >
                 <div className="device-top">
                   <div className="device-icon">
                     <Monitor size={20} />

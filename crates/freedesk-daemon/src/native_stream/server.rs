@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -45,6 +45,12 @@ struct ControlCommand {
     fps: Option<u32>,
     max_width: Option<u32>,
     max_height: Option<u32>,
+    auto_abr: Option<bool>,
+    user_res_locked: Option<bool>,
+    ts_ms: Option<u64>,
+    decode_queue: Option<u32>,
+    #[allow(dead_code)]
+    recv_fps: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -59,6 +65,7 @@ struct HelloPayload {
     bitrate_kbps: u32,
     encoder: String,
     codec: String,
+    codec_family: String,
 }
 
 enum OutboundMsg {
@@ -66,13 +73,181 @@ enum OutboundMsg {
     Binary(Vec<u8>),
 }
 
+struct SendMetrics {
+    in_flight_frames: AtomicU32,
+    last_send_ms: AtomicU32,
+    bytes_sent_window: AtomicU64,
+    client_decode_queue: AtomicU32,
+    live_rtt_ms: AtomicU32,
+}
+
+impl SendMetrics {
+    fn new() -> Self {
+        Self {
+            in_flight_frames: AtomicU32::new(0),
+            last_send_ms: AtomicU32::new(0),
+            bytes_sent_window: AtomicU64::new(0),
+            client_decode_queue: AtomicU32::new(0),
+            live_rtt_ms: AtomicU32::new(0),
+        }
+    }
+
+    fn dec_in_flight(&self) {
+        let _ = self
+            .in_flight_frames
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                Some(v.saturating_sub(1))
+            });
+    }
+}
+
 struct SharedStreamConfig {
     bitrate_kbps: AtomicU32,
+    max_bitrate_kbps: AtomicU32,
     fps: AtomicU32,
     max_width: AtomicU32,
     max_height: AtomicU32,
+    prefer_hevc: AtomicBool,
+    auto_abr: AtomicBool,
+    user_res_locked: AtomicBool,
     force_idr: AtomicBool,
     reinit_needed: AtomicBool,
+    abr_reset_needed: AtomicBool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbrStepOutcome {
+    pub next_bitrate_kbps: Option<u32>,
+    pub next_res_cap: Option<(u32, u32)>,
+}
+
+/// Real-time AIMD bitrate & resolution controller driven by WebSocket send latency,
+/// in-flight backpressure, and client decode queue depth.
+pub struct AbrController {
+    min_kbps: u32,
+    max_kbps: u32,
+    current_kbps: u32,
+    low_bw_streak: u32,
+    clean_streak: u32,
+    auto_downscaled: bool,
+}
+
+impl AbrController {
+    pub fn new(initial_kbps: u32, max_kbps: u32) -> Self {
+        let max_c = max_kbps.clamp(400, 50_000);
+        let cur = initial_kbps.clamp(400, max_c);
+        Self {
+            min_kbps: 400,
+            max_kbps: max_c,
+            current_kbps: cur,
+            low_bw_streak: 0,
+            clean_streak: 0,
+            auto_downscaled: false,
+        }
+    }
+
+    pub fn current_kbps(&self) -> u32 {
+        self.current_kbps
+    }
+
+    pub fn reset(&mut self, bitrate_kbps: u32, max_kbps: u32, clear_downscale: bool) {
+        self.max_kbps = max_kbps.clamp(400, 50_000);
+        self.current_kbps = bitrate_kbps.clamp(self.min_kbps, self.max_kbps);
+        self.low_bw_streak = 0;
+        self.clean_streak = 0;
+        if clear_downscale {
+            self.auto_downscaled = false;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step(
+        &mut self,
+        skipped_frames: u32,
+        encoded_frames: u32,
+        in_flight: u32,
+        last_send_ms: u32,
+        client_decode_queue: u32,
+        interval_ms: u32,
+        enc_w: u32,
+        src_w: u32,
+        user_res_locked: bool,
+    ) -> AbrStepOutcome {
+        let mut out = AbrStepOutcome {
+            next_bitrate_kbps: None,
+            next_res_cap: None,
+        };
+
+        let send_congestion_ms = (interval_ms * 3 / 2).max(25);
+        let send_clean_ms = (interval_ms / 2).max(8);
+
+        let congested = skipped_frames > 0
+            || in_flight >= 2
+            || last_send_ms > send_congestion_ms
+            || client_decode_queue >= 2;
+
+        let clean = skipped_frames == 0
+            && in_flight == 0
+            && last_send_ms <= send_clean_ms
+            && client_decode_queue <= 1
+            && encoded_frames > 0;
+
+        if congested {
+            self.clean_streak = 0;
+            let next = ((self.current_kbps * 72) / 100).max(self.min_kbps);
+            if next != self.current_kbps {
+                self.current_kbps = next;
+                out.next_bitrate_kbps = Some(next);
+            }
+            self.low_bw_streak += 1;
+
+            if !user_res_locked && self.low_bw_streak >= 5 {
+                if enc_w > 1920 && self.current_kbps <= 1500 {
+                    self.auto_downscaled = true;
+                    self.low_bw_streak = 0;
+                    out.next_res_cap = Some((1920, 1080));
+                } else if enc_w > 1280 && self.current_kbps <= 750 {
+                    self.auto_downscaled = true;
+                    self.low_bw_streak = 0;
+                    out.next_res_cap = Some((1280, 720));
+                }
+            }
+            return out;
+        }
+
+        if clean {
+            self.low_bw_streak = 0;
+            self.clean_streak += 1;
+
+            if self.clean_streak >= 4 {
+                let next = ((self.current_kbps * 112) / 100 + 150).min(self.max_kbps);
+                if next > self.current_kbps {
+                    self.current_kbps = next;
+                    out.next_bitrate_kbps = Some(next);
+                }
+            }
+
+            if !user_res_locked && self.auto_downscaled && self.clean_streak >= 20 {
+                if enc_w <= 1280 && src_w > 1920 && self.current_kbps >= 3500 {
+                    self.clean_streak = 0;
+                    out.next_res_cap = Some((1920, 1080));
+                } else if enc_w <= 1280 && src_w > 1280 && src_w <= 1920 && self.current_kbps >= 3500 {
+                    self.clean_streak = 0;
+                    self.auto_downscaled = false;
+                    out.next_res_cap = Some((0, 0));
+                } else if enc_w <= 1920 && src_w > 1920 && self.current_kbps >= 7500 {
+                    self.clean_streak = 0;
+                    self.auto_downscaled = false;
+                    out.next_res_cap = Some((0, 0));
+                }
+            }
+            return out;
+        }
+
+        self.low_bw_streak = 0;
+        self.clean_streak = 0;
+        out
+    }
 }
 
 struct ActiveSessionHandle {
@@ -366,7 +541,16 @@ async fn handle_stream_client(
         .get("bitrate")
         .and_then(|s| s.parse::<u32>().ok())
         .unwrap_or(10_000)
-        .clamp(500, 50_000);
+        .clamp(400, 50_000);
+    let prefer_hevc = query_map
+        .get("codecs")
+        .map(|s| s.split(',').any(|c| c.trim().eq_ignore_ascii_case("hevc")))
+        .unwrap_or(false);
+    let auto_abr = query_map
+        .get("abr")
+        .map(|s| s != "0" && !s.eq_ignore_ascii_case("false"))
+        .unwrap_or(true);
+    let user_res_locked = (init_w > 0 && init_h > 0) || !auto_abr;
 
     // Replace any previous active stream cleanly
     cancel_current_session(&active_session);
@@ -381,32 +565,64 @@ async fn handle_stream_client(
 
     let cfg = Arc::new(SharedStreamConfig {
         bitrate_kbps: AtomicU32::new(init_bitrate),
+        max_bitrate_kbps: AtomicU32::new(if auto_abr {
+            init_bitrate.max(16_000)
+        } else {
+            init_bitrate
+        }),
         fps: AtomicU32::new(init_fps),
         max_width: AtomicU32::new(init_w),
         max_height: AtomicU32::new(init_h),
+        prefer_hevc: AtomicBool::new(prefer_hevc),
+        auto_abr: AtomicBool::new(auto_abr),
+        user_res_locked: AtomicBool::new(user_res_locked),
         force_idr: AtomicBool::new(true),
         reinit_needed: AtomicBool::new(false),
+        abr_reset_needed: AtomicBool::new(false),
     });
 
-    let (tx, mut rx) = mpsc::channel::<OutboundMsg>(4);
+    let metrics = Arc::new(SendMetrics::new());
+    let session_start = Instant::now();
+    let (tx, mut rx) = mpsc::channel::<OutboundMsg>(8);
     let worker_stop = Arc::clone(&stop_flag);
     let worker_cfg = Arc::clone(&cfg);
     let worker_enc = Arc::clone(&encoder_label);
+    let worker_metrics = Arc::clone(&metrics);
 
     let capture_thread = std::thread::spawn(move || {
-        run_capture_encode_loop(tx, worker_stop, worker_cfg, worker_enc);
+        run_capture_encode_loop(
+            tx,
+            worker_stop,
+            worker_cfg,
+            worker_enc,
+            worker_metrics,
+            session_start,
+        );
     });
 
     let (mut ws_sink, mut ws_source) = ws_stream.split();
+    let send_metrics = Arc::clone(&metrics);
 
     let send_task = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
-            let ws_msg = match msg {
-                OutboundMsg::Text(t) => Message::Text(t.into()),
-                OutboundMsg::Binary(b) => Message::Binary(b.into()),
-            };
-            if ws_sink.send(ws_msg).await.is_err() {
-                break;
+            match msg {
+                OutboundMsg::Text(t) => {
+                    if ws_sink.send(Message::Text(t.into())).await.is_err() {
+                        break;
+                    }
+                }
+                OutboundMsg::Binary(b) => {
+                    let len = b.len() as u64;
+                    let t0 = Instant::now();
+                    let res = ws_sink.send(Message::Binary(b.into())).await;
+                    let send_ms = t0.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                    send_metrics.last_send_ms.store(send_ms, Ordering::Relaxed);
+                    send_metrics.bytes_sent_window.fetch_add(len, Ordering::Relaxed);
+                    send_metrics.dec_in_flight();
+                    if res.is_err() {
+                        break;
+                    }
+                }
             }
         }
         let _ = ws_sink.close().await;
@@ -428,13 +644,45 @@ async fn handle_stream_client(
                                 "request_keyframe" => {
                                     cfg.force_idr.store(true, Ordering::SeqCst);
                                 }
+                                "fallback_h264" => {
+                                    if cfg.prefer_hevc.swap(false, Ordering::SeqCst) {
+                                        cfg.reinit_needed.store(true, Ordering::SeqCst);
+                                    }
+                                }
+                                "pong" => {
+                                    if let Some(ts) = cmd.ts_ms {
+                                        let now_ms = session_start.elapsed().as_millis() as u64;
+                                        let rtt = now_ms.saturating_sub(ts).min(9999) as u32;
+                                        metrics.live_rtt_ms.store(rtt, Ordering::Relaxed);
+                                    }
+                                }
+                                "client_stats" => {
+                                    if let Some(q) = cmd.decode_queue {
+                                        metrics.client_decode_queue.store(q, Ordering::Relaxed);
+                                    }
+                                }
                                 "config" => {
+                                    if let Some(abr) = cmd.auto_abr {
+                                        cfg.auto_abr.store(abr, Ordering::SeqCst);
+                                    }
+                                    if let Some(locked) = cmd.user_res_locked {
+                                        cfg.user_res_locked.store(locked, Ordering::SeqCst);
+                                    }
                                     if let Some(br) = cmd.bitrate_kbps {
-                                        cfg.bitrate_kbps.store(br.clamp(500, 50_000), Ordering::SeqCst);
+                                        let clamped = br.clamp(400, 50_000);
+                                        cfg.bitrate_kbps.store(clamped, Ordering::SeqCst);
+                                        let ceiling = if cfg.auto_abr.load(Ordering::SeqCst) {
+                                            clamped.max(16_000)
+                                        } else {
+                                            clamped
+                                        };
+                                        cfg.max_bitrate_kbps.store(ceiling, Ordering::SeqCst);
+                                        cfg.abr_reset_needed.store(true, Ordering::SeqCst);
                                     }
                                     if let Some(f) = cmd.fps {
-                                        let prev = cfg.fps.swap(f.clamp(10, 120), Ordering::SeqCst);
-                                        if prev != f.clamp(10, 120) {
+                                        let clamped_fps = f.clamp(10, 120);
+                                        let prev = cfg.fps.swap(clamped_fps, Ordering::SeqCst);
+                                        if prev != clamped_fps {
                                             cfg.reinit_needed.store(true, Ordering::SeqCst);
                                         }
                                     }
@@ -462,8 +710,9 @@ async fn handle_stream_client(
     }
 
     stop_flag.store(true, Ordering::SeqCst);
-    let _ = capture_thread.join();
+    // Abort send_task BEFORE joining capture_thread so dropping rx immediately unblocks any blocking_send.
     send_task.abort();
+    let _ = capture_thread.join();
 
     if let Ok(mut guard) = active_session.lock() {
         if guard
@@ -477,11 +726,49 @@ async fn handle_stream_client(
     Ok(())
 }
 
+fn send_hello(
+    tx: &mpsc::Sender<OutboundMsg>,
+    enc_w: u32,
+    enc_h: u32,
+    src_w: u32,
+    src_h: u32,
+    fps: u32,
+    bitrate_kbps: u32,
+    encoder: &H264Encoder,
+    blocking: bool,
+) -> bool {
+    let hello = HelloPayload {
+        kind: "hello",
+        width: enc_w,
+        height: enc_h,
+        src_width: src_w,
+        src_height: src_h,
+        fps,
+        bitrate_kbps,
+        encoder: encoder.encoder_name().to_string(),
+        codec: encoder.codec_string().to_string(),
+        codec_family: encoder.codec().as_str().to_string(),
+    };
+    if let Ok(txt) = serde_json::to_string(&hello) {
+        if blocking {
+            return tx.blocking_send(OutboundMsg::Text(txt)).is_ok();
+        } else {
+            return !matches!(
+                tx.try_send(OutboundMsg::Text(txt)),
+                Err(mpsc::error::TrySendError::Closed(_))
+            );
+        }
+    }
+    true
+}
+
 fn run_capture_encode_loop(
     tx: mpsc::Sender<OutboundMsg>,
     stop_flag: Arc<AtomicBool>,
     cfg: Arc<SharedStreamConfig>,
     encoder_label: Arc<StdMutex<String>>,
+    metrics: Arc<SendMetrics>,
+    session_start: Instant,
 ) {
     let mut capturer = DesktopCapturer::new();
     let (mut src_w, mut src_h) = capturer.dimensions();
@@ -489,9 +776,10 @@ fn run_capture_encode_loop(
     let mut max_h = cfg.max_height.load(Ordering::SeqCst);
     let mut fps = cfg.fps.load(Ordering::SeqCst);
     let mut bitrate_kbps = cfg.bitrate_kbps.load(Ordering::SeqCst);
+    let mut prefer_hevc = cfg.prefer_hevc.load(Ordering::SeqCst);
     let (mut enc_w, mut enc_h) = resolve_target_dimensions(src_w, src_h, max_w, max_h);
 
-    let mut encoder = match H264Encoder::new(enc_w, enc_h, fps, bitrate_kbps) {
+    let mut encoder = match H264Encoder::new_with_preference(prefer_hevc, enc_w, enc_h, fps, bitrate_kbps) {
         Ok(e) => e,
         Err(err) => {
             let err_msg = serde_json::json!({ "type": "error", "message": err }).to_string();
@@ -505,67 +793,147 @@ fn run_capture_encode_loop(
     }
 
     let mut last_codec = encoder.codec_string().to_string();
-    let hello = HelloPayload {
-        kind: "hello",
-        width: enc_w,
-        height: enc_h,
-        src_width: src_w,
-        src_height: src_h,
+    if !send_hello(
+        &tx,
+        enc_w,
+        enc_h,
+        src_w,
+        src_h,
         fps,
         bitrate_kbps,
-        encoder: encoder.encoder_name().to_string(),
-        codec: last_codec.clone(),
-    };
-    if let Ok(txt) = serde_json::to_string(&hello) {
-        if tx.blocking_send(OutboundMsg::Text(txt)).is_err() {
-            return;
-        }
+        &encoder,
+        true,
+    ) {
+        return;
     }
 
+    let mut abr = AbrController::new(bitrate_kbps, cfg.max_bitrate_kbps.load(Ordering::SeqCst));
     let mut nv12 = Vec::with_capacity((enc_w * enc_h * 3 / 2) as usize);
-    let start_instant = Instant::now();
-    let mut last_encode_at = Instant::now();
     let mut frame_index: u64 = 0;
+
+    let mut last_abr_tick = Instant::now();
+    let mut last_telemetry_tick = Instant::now();
+    let mut skipped_frames_window: u32 = 0;
+    let mut encoded_frames_window: u32 = 0;
+    let mut encoded_frames_1s: u32 = 0;
 
     while !stop_flag.load(Ordering::SeqCst) {
         let frame_start = Instant::now();
 
-        let next_bitrate = cfg.bitrate_kbps.load(Ordering::SeqCst);
-        if next_bitrate != bitrate_kbps {
-            bitrate_kbps = next_bitrate;
-            encoder.set_bitrate_kbps(bitrate_kbps);
+        if cfg.abr_reset_needed.swap(false, Ordering::SeqCst) {
+            let next_br = cfg.bitrate_kbps.load(Ordering::SeqCst);
+            let max_br = cfg.max_bitrate_kbps.load(Ordering::SeqCst);
+            abr.reset(next_br, max_br, true);
+            if next_br != bitrate_kbps {
+                bitrate_kbps = next_br;
+                encoder.set_bitrate_kbps(bitrate_kbps);
+            }
+        } else {
+            let next_bitrate = cfg.bitrate_kbps.load(Ordering::SeqCst);
+            if next_bitrate != bitrate_kbps {
+                bitrate_kbps = next_bitrate;
+                encoder.set_bitrate_kbps(bitrate_kbps);
+            }
         }
 
         if cfg.reinit_needed.swap(false, Ordering::SeqCst) {
             max_w = cfg.max_width.load(Ordering::SeqCst);
             max_h = cfg.max_height.load(Ordering::SeqCst);
             fps = cfg.fps.load(Ordering::SeqCst);
+            prefer_hevc = cfg.prefer_hevc.load(Ordering::SeqCst);
             let (nw, nh) = resolve_target_dimensions(src_w, src_h, max_w, max_h);
             enc_w = nw;
             enc_h = nh;
-            if let Ok(new_enc) = H264Encoder::new(enc_w, enc_h, fps, bitrate_kbps) {
+            if let Ok(new_enc) =
+                H264Encoder::new_with_preference(prefer_hevc, enc_w, enc_h, fps, bitrate_kbps)
+            {
                 encoder = new_enc;
+                if let Ok(mut guard) = encoder_label.lock() {
+                    *guard = encoder.encoder_name().to_string();
+                }
                 nv12.reserve(((enc_w * enc_h * 3 / 2) as usize).saturating_sub(nv12.capacity()));
                 cfg.force_idr.store(true, Ordering::SeqCst);
                 last_codec = encoder.codec_string().to_string();
-                let update_hello = HelloPayload {
-                    kind: "hello",
-                    width: enc_w,
-                    height: enc_h,
-                    src_width: src_w,
-                    src_height: src_h,
+                send_hello(
+                    &tx,
+                    enc_w,
+                    enc_h,
+                    src_w,
+                    src_h,
                     fps,
                     bitrate_kbps,
-                    encoder: encoder.encoder_name().to_string(),
-                    codec: last_codec.clone(),
-                };
-                if let Ok(txt) = serde_json::to_string(&update_hello) {
-                    let _ = tx.blocking_send(OutboundMsg::Text(txt));
-                }
+                    &encoder,
+                    true,
+                );
             }
         }
 
         let interval_ms = (1000 / fps.max(10)) as u32;
+
+        // Closed-loop ABR evaluation every 500ms
+        if last_abr_tick.elapsed() >= Duration::from_millis(500) {
+            last_abr_tick = Instant::now();
+            if cfg.auto_abr.load(Ordering::SeqCst) {
+                let outcome = abr.step(
+                    skipped_frames_window,
+                    encoded_frames_window,
+                    metrics.in_flight_frames.load(Ordering::Relaxed),
+                    metrics.last_send_ms.load(Ordering::Relaxed),
+                    metrics.client_decode_queue.load(Ordering::Relaxed),
+                    interval_ms,
+                    enc_w,
+                    src_w,
+                    cfg.user_res_locked.load(Ordering::SeqCst),
+                );
+                if let Some(next_kbps) = outcome.next_bitrate_kbps {
+                    bitrate_kbps = next_kbps;
+                    cfg.bitrate_kbps.store(next_kbps, Ordering::Relaxed);
+                    encoder.set_bitrate_kbps(next_kbps);
+                }
+                if let Some((rw, rh)) = outcome.next_res_cap {
+                    cfg.max_width.store(rw, Ordering::SeqCst);
+                    cfg.max_height.store(rh, Ordering::SeqCst);
+                    cfg.reinit_needed.store(true, Ordering::SeqCst);
+                }
+            }
+            skipped_frames_window = 0;
+            encoded_frames_window = 0;
+        }
+
+        // 1s ping + telemetry heartbeat
+        if last_telemetry_tick.elapsed() >= Duration::from_secs(1) {
+            let elapsed_s = last_telemetry_tick.elapsed().as_secs_f64().max(0.2);
+            last_telemetry_tick = Instant::now();
+            let bytes = metrics.bytes_sent_window.swap(0, Ordering::Relaxed);
+            let actual_kbps = (((bytes as f64) * 8.0) / elapsed_s / 1000.0).round() as u32;
+            let ts_ms = session_start.elapsed().as_millis() as u64;
+            let ping_txt = serde_json::json!({ "type": "ping", "ts_ms": ts_ms }).to_string();
+            let tele_txt = serde_json::json!({
+                "type": "telemetry",
+                "target_kbps": bitrate_kbps,
+                "actual_kbps": actual_kbps,
+                "rtt_ms": metrics.live_rtt_ms.load(Ordering::Relaxed),
+                "codec": encoder.codec().as_str(),
+                "encoder": encoder.encoder_name(),
+                "fps": encoded_frames_1s,
+            })
+            .to_string();
+            encoded_frames_1s = 0;
+            let _ = tx.try_send(OutboundMsg::Text(ping_txt));
+            let _ = tx.try_send(OutboundMsg::Text(tele_txt));
+        }
+
+        // Pre-encode backpressure pacing: skip encoding BEFORE feeding the encoder so the
+        // H.264/HEVC P-frame reference chain is never broken on the wire.
+        let force_idr_pending = cfg.force_idr.load(Ordering::SeqCst);
+        let in_flight = metrics.in_flight_frames.load(Ordering::Relaxed);
+        let client_q = metrics.client_decode_queue.load(Ordering::Relaxed);
+        if frame_index >= 3 && !force_idr_pending && (in_flight >= 2 || client_q >= 3) {
+            skipped_frames_window += 1;
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+
         let captured = match capturer.capture_frame(interval_ms) {
             Ok(Some(f)) => Some((f.width, f.height)),
             Ok(None) => None,
@@ -575,7 +943,8 @@ fn run_capture_encode_loop(
             }
         };
 
-        // Warm up async pipeline on initial frames and send periodic idle refreshes every 250ms
+        // Zero idle waste: encode ONLY when a new desktop frame arrived, during initial warmup,
+        // or when an explicit keyframe was requested.
         let has_frame = if let Some((cw, ch)) = captured {
             if cw != src_w || ch != src_h {
                 src_w = cw;
@@ -584,15 +953,34 @@ fn run_capture_encode_loop(
                 if nw != enc_w || nh != enc_h {
                     enc_w = nw;
                     enc_h = nh;
-                    if let Ok(new_enc) = H264Encoder::new(enc_w, enc_h, fps, bitrate_kbps) {
+                    if let Ok(new_enc) = H264Encoder::new_with_preference(
+                        prefer_hevc,
+                        enc_w,
+                        enc_h,
+                        fps,
+                        bitrate_kbps,
+                    ) {
                         encoder = new_enc;
+                        nv12.reserve(((enc_w * enc_h * 3 / 2) as usize).saturating_sub(nv12.capacity()));
                         cfg.force_idr.store(true, Ordering::SeqCst);
+                        last_codec = encoder.codec_string().to_string();
+                        send_hello(
+                            &tx,
+                            enc_w,
+                            enc_h,
+                            src_w,
+                            src_h,
+                            fps,
+                            bitrate_kbps,
+                            &encoder,
+                            false,
+                        );
                     }
                 }
             }
             true
         } else {
-            frame_index < 3 || last_encode_at.elapsed() >= Duration::from_millis(250)
+            frame_index < 3 || cfg.force_idr.load(Ordering::SeqCst)
         };
 
         if has_frame {
@@ -600,29 +988,25 @@ fn run_capture_encode_loop(
                 bgra_to_nv12_scaled(frame.bgra, frame.width, frame.height, enc_w, enc_h, &mut nv12);
 
                 let force_idr = cfg.force_idr.swap(false, Ordering::SeqCst) || frame_index == 0;
-                let ts_us = start_instant.elapsed().as_micros() as u64;
+                let ts_us = session_start.elapsed().as_micros() as u64;
                 let ts_100ns = (ts_us * 10) as i64;
                 let dur_100ns = (10_000_000i64) / (fps as i64);
 
-                last_encode_at = Instant::now();
                 match encoder.encode(&nv12, ts_100ns, dur_100ns, force_idr) {
                     Ok(Some(pkt)) => {
                         if pkt.codec_string != last_codec {
                             last_codec = pkt.codec_string.clone();
-                            let update_hello = HelloPayload {
-                                kind: "hello",
-                                width: enc_w,
-                                height: enc_h,
-                                src_width: src_w,
-                                src_height: src_h,
+                            send_hello(
+                                &tx,
+                                enc_w,
+                                enc_h,
+                                src_w,
+                                src_h,
                                 fps,
                                 bitrate_kbps,
-                                encoder: encoder.encoder_name().to_string(),
-                                codec: last_codec.clone(),
-                            };
-                            let _ = tx.try_send(OutboundMsg::Text(
-                                serde_json::to_string(&update_hello).unwrap_or_default(),
-                            ));
+                                &encoder,
+                                false,
+                            );
                         }
 
                         // Binary header: [0x01][flags][width u16 le][height u16 le][ts_us u64 le][payload...]
@@ -634,16 +1018,14 @@ fn run_capture_encode_loop(
                         packet.extend_from_slice(&ts_us.to_le_bytes());
                         packet.extend_from_slice(&pkt.data);
 
-                        if pkt.is_keyframe {
-                            if tx.blocking_send(OutboundMsg::Binary(packet)).is_err() {
-                                break;
-                            }
-                        } else if let Err(mpsc::error::TrySendError::Closed(_)) =
-                            tx.try_send(OutboundMsg::Binary(packet))
-                        {
+                        metrics.in_flight_frames.fetch_add(1, Ordering::Relaxed);
+                        if tx.blocking_send(OutboundMsg::Binary(packet)).is_err() {
+                            metrics.dec_in_flight();
                             break;
                         }
                         frame_index += 1;
+                        encoded_frames_window += 1;
+                        encoded_frames_1s += 1;
                     }
                     Ok(None) => {}
                     Err(e) => {
@@ -663,7 +1045,7 @@ fn run_capture_encode_loop(
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_target_dimensions;
+    use super::{resolve_target_dimensions, AbrController};
 
     #[test]
     fn resolves_native_and_capped_host_dimensions() {
@@ -671,5 +1053,43 @@ mod tests {
         assert_eq!(resolve_target_dimensions(1920, 1080, 0, 0), (1920, 1080));
         assert_eq!(resolve_target_dimensions(2560, 1440, 1920, 1080), (1920, 1080));
         assert_eq!(resolve_target_dimensions(1920, 1080, 2560, 1440), (1920, 1080));
+    }
+
+    #[test]
+    fn abr_drops_fast_on_congestion_and_clamps_floor() {
+        let mut abr = AbrController::new(6000, 16000);
+        let out = abr.step(1, 10, 2, 35, 0, 16, 2560, 2560, false);
+        assert_eq!(out.next_bitrate_kbps, Some(4320));
+        assert_eq!(abr.current_kbps(), 4320);
+
+        for _ in 0..20 {
+            let _ = abr.step(2, 0, 2, 80, 2, 16, 2560, 2560, false);
+        }
+        assert_eq!(abr.current_kbps(), 400);
+    }
+
+    #[test]
+    fn abr_downscales_after_sustained_congestion_and_upscales_when_clean() {
+        let mut abr = AbrController::new(1800, 16000);
+        let mut downscale = None;
+        for _ in 0..6 {
+            let o = abr.step(1, 5, 2, 40, 2, 16, 2560, 2560, false);
+            if o.next_res_cap.is_some() {
+                downscale = o.next_res_cap;
+            }
+        }
+        assert_eq!(downscale, Some((1920, 1080)));
+        assert!(abr.current_kbps() <= 1500);
+
+        // Sustained clean windows gradually raise bitrate and eventually restore native 0x0
+        let mut restored = None;
+        for _ in 0..25 {
+            let o = abr.step(0, 30, 0, 4, 0, 16, 1920, 2560, false);
+            if o.next_res_cap.is_some() {
+                restored = o.next_res_cap;
+            }
+        }
+        assert!(abr.current_kbps() >= 7500);
+        assert_eq!(restored, Some((0, 0)));
     }
 }

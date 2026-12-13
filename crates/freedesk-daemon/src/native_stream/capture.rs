@@ -248,6 +248,16 @@ impl DesktopCapturer {
             }
         }
 
+        // Skip redundant GPU->CPU copy when DXGI wakes up solely for hardware cursor movement.
+        if frame_info.LastPresentTime == 0 && frame_info.AccumulatedFrames == 0 && self.has_valid_frame {
+            unsafe {
+                if let Some(dup) = self.duplication.as_ref() {
+                    let _ = dup.ReleaseFrame();
+                }
+            }
+            return Ok(None);
+        }
+
         let copy_res = {
             let context = self.context.as_ref().expect("checked context");
             let staging = self.staging.as_ref().expect("checked staging");
@@ -429,7 +439,30 @@ pub fn compute_scaled_dimensions(src_w: u32, src_h: u32, max_w: u32, max_h: u32)
     (dw.max(2), dh.max(2))
 }
 
-/// Fused nearest-neighbor downscale + BT.601 limited-range BGRA -> NV12 conversion.
+#[inline(always)]
+fn rgb_to_y(r: i32, g: i32, b: i32) -> u8 {
+    // BT.709 limited-range luma matching WebCodecs / Chromium default HD color matrix
+    (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16).clamp(16, 235) as u8
+}
+
+#[inline(always)]
+fn rgb_to_uv(r_avg: i32, g_avg: i32, b_avg: i32) -> (u8, u8) {
+    // BT.709 limited-range chroma with exact neutral-gray sum (0)
+    let u = (((-26 * r_avg - 86 * g_avg + 112 * b_avg + 128) >> 8) + 128).clamp(16, 240) as u8;
+    let v = (((112 * r_avg - 102 * g_avg - 10 * b_avg + 128) >> 8) + 128).clamp(16, 240) as u8;
+    (u, v)
+}
+
+#[inline(always)]
+fn bilerp_u8(c00: u8, c01: u8, c10: u8, c11: u8, wx: i32, wy: i32) -> i32 {
+    let inv_wx = 256 - wx;
+    let inv_wy = 256 - wy;
+    let top = (c00 as i32) * inv_wx + (c01 as i32) * wx;
+    let bot = (c10 as i32) * inv_wx + (c11 as i32) * wx;
+    (top * inv_wy + bot * wy + 32_768) >> 16
+}
+
+/// Fused 1:1 sequential fast-path or center-aligned bilinear downscale + BT.709 limited-range BGRA -> NV12.
 /// Both `dst_w` and `dst_h` must be positive even numbers.
 pub fn bgra_to_nv12_scaled(
     src_bgra: &[u8],
@@ -443,7 +476,8 @@ pub fn bgra_to_nv12_scaled(
     let sh = src_h as usize;
     let dw = (dst_w as usize) & !1;
     let dh = (dst_h as usize) & !1;
-    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+    let src_stride = sw * 4;
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 || src_bgra.len() < sh * src_stride {
         out_nv12.clear();
         return;
     }
@@ -453,48 +487,118 @@ pub fn bgra_to_nv12_scaled(
     out_nv12.resize(y_size + uv_size, 0);
 
     let (y_plane, uv_plane) = out_nv12.split_at_mut(y_size);
-    let src_stride = sw * 4;
 
-    // Precompute horizontal source pixel byte offsets
-    let mut x_offsets = Vec::with_capacity(dw);
-    for dx in 0..dw {
-        let sx = (dx * sw) / dw;
-        x_offsets.push(sx * 4);
+    // 1:1 native fast-path: sequential 8-byte chunks, zero index indirection or scaling math.
+    if sw == dw && sh == dh {
+        for dy_pair in 0..(dh / 2) {
+            let dy = dy_pair * 2;
+            let row0 = &src_bgra[dy * src_stride..(dy + 1) * src_stride];
+            let row1 = &src_bgra[(dy + 1) * src_stride..(dy + 2) * src_stride];
+            let (y_row0, y_row1) = y_plane[dy * dw..(dy + 2) * dw].split_at_mut(dw);
+            let uv_row = &mut uv_plane[dy_pair * dw..(dy_pair + 1) * dw];
+
+            for (((p0, p1), (y0, y1)), uv) in row0
+                .chunks_exact(8)
+                .zip(row1.chunks_exact(8))
+                .zip(y_row0.chunks_exact_mut(2).zip(y_row1.chunks_exact_mut(2)))
+                .zip(uv_row.chunks_exact_mut(2))
+            {
+                let (b00, g00, r00) = (p0[0] as i32, p0[1] as i32, p0[2] as i32);
+                let (b01, g01, r01) = (p0[4] as i32, p0[5] as i32, p0[6] as i32);
+                let (b10, g10, r10) = (p1[0] as i32, p1[1] as i32, p1[2] as i32);
+                let (b11, g11, r11) = (p1[4] as i32, p1[5] as i32, p1[6] as i32);
+
+                y0[0] = rgb_to_y(r00, g00, b00);
+                y0[1] = rgb_to_y(r01, g01, b01);
+                y1[0] = rgb_to_y(r10, g10, b10);
+                y1[1] = rgb_to_y(r11, g11, b11);
+
+                let (u, v) = rgb_to_uv(
+                    (r00 + r01 + r10 + r11 + 2) >> 2,
+                    (g00 + g01 + g10 + g11 + 2) >> 2,
+                    (b00 + b01 + b10 + b11 + 2) >> 2,
+                );
+                uv[0] = u;
+                uv[1] = v;
+            }
+        }
+        return;
     }
 
-    for dy in (0..dh).step_by(2) {
-        let sy0 = (dy * sh) / dh;
-        let sy1 = ((dy + 1) * sh) / dh;
-        let row0 = &src_bgra[sy0 * src_stride..(sy0 + 1) * src_stride];
-        let row1 = &src_bgra[sy1 * src_stride..(sy1 + 1) * src_stride];
-        let (y_row0, y_row1) = y_plane[dy * dw..(dy + 2) * dw].split_at_mut(dw);
-        let uv_row = &mut uv_plane[(dy / 2) * dw..((dy / 2) + 1) * dw];
+    // Center-aligned 8-bit fixed-point bilinear coordinates: ((dx + 0.5) * sw / dw - 0.5)
+    let max_x_fp = (sw - 1) * 256;
+    let max_y_fp = (sh - 1) * 256;
+    let mut x_taps: Vec<(usize, usize, i32)> = Vec::with_capacity(dw);
+    for dx in 0..dw {
+        let pos_fp = (((2 * dx + 1) * sw * 256) / (2 * dw))
+            .saturating_sub(128)
+            .min(max_x_fp);
+        let sx0 = pos_fp >> 8;
+        let sx1 = (sx0 + 1).min(sw - 1);
+        let wx = (pos_fp & 255) as i32;
+        x_taps.push((sx0 * 4, sx1 * 4, wx));
+    }
+
+    for dy_pair in 0..(dh / 2) {
+        let dy0 = dy_pair * 2;
+        let dy1 = dy0 + 1;
+
+        let y0_fp = (((2 * dy0 + 1) * sh * 256) / (2 * dh))
+            .saturating_sub(128)
+            .min(max_y_fp);
+        let sy0_a = y0_fp >> 8;
+        let sy0_b = (sy0_a + 1).min(sh - 1);
+        let wy0 = (y0_fp & 255) as i32;
+
+        let y1_fp = (((2 * dy1 + 1) * sh * 256) / (2 * dh))
+            .saturating_sub(128)
+            .min(max_y_fp);
+        let sy1_a = y1_fp >> 8;
+        let sy1_b = (sy1_a + 1).min(sh - 1);
+        let wy1 = (y1_fp & 255) as i32;
+
+        let r0a = &src_bgra[sy0_a * src_stride..(sy0_a + 1) * src_stride];
+        let r0b = &src_bgra[sy0_b * src_stride..(sy0_b + 1) * src_stride];
+        let r1a = &src_bgra[sy1_a * src_stride..(sy1_a + 1) * src_stride];
+        let r1b = &src_bgra[sy1_b * src_stride..(sy1_b + 1) * src_stride];
+
+        let (y_row0, y_row1) = y_plane[dy0 * dw..(dy0 + 2) * dw].split_at_mut(dw);
+        let uv_row = &mut uv_plane[dy_pair * dw..(dy_pair + 1) * dw];
 
         for dx_pair in 0..(dw / 2) {
             let dx0 = dx_pair * 2;
             let dx1 = dx0 + 1;
-            let ox0 = x_offsets[dx0];
-            let ox1 = x_offsets[dx1];
+            let (ox0a, ox0b, wx0) = x_taps[dx0];
+            let (ox1a, ox1b, wx1) = x_taps[dx1];
 
-            let (b00, g00, r00) = (row0[ox0] as i32, row0[ox0 + 1] as i32, row0[ox0 + 2] as i32);
-            let (b01, g01, r01) = (row0[ox1] as i32, row0[ox1 + 1] as i32, row0[ox1 + 2] as i32);
-            let (b10, g10, r10) = (row1[ox0] as i32, row1[ox0 + 1] as i32, row1[ox0 + 2] as i32);
-            let (b11, g11, r11) = (row1[ox1] as i32, row1[ox1 + 1] as i32, row1[ox1 + 2] as i32);
+            let b00 = bilerp_u8(r0a[ox0a], r0a[ox0b], r0b[ox0a], r0b[ox0b], wx0, wy0);
+            let g00 = bilerp_u8(r0a[ox0a + 1], r0a[ox0b + 1], r0b[ox0a + 1], r0b[ox0b + 1], wx0, wy0);
+            let r00 = bilerp_u8(r0a[ox0a + 2], r0a[ox0b + 2], r0b[ox0a + 2], r0b[ox0b + 2], wx0, wy0);
 
-            y_row0[dx0] = (((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16).clamp(16, 235) as u8;
-            y_row0[dx1] = (((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16).clamp(16, 235) as u8;
-            y_row1[dx0] = (((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16).clamp(16, 235) as u8;
-            y_row1[dx1] = (((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16).clamp(16, 235) as u8;
+            let b01 = bilerp_u8(r0a[ox1a], r0a[ox1b], r0b[ox1a], r0b[ox1b], wx1, wy0);
+            let g01 = bilerp_u8(r0a[ox1a + 1], r0a[ox1b + 1], r0b[ox1a + 1], r0b[ox1b + 1], wx1, wy0);
+            let r01 = bilerp_u8(r0a[ox1a + 2], r0a[ox1b + 2], r0b[ox1a + 2], r0b[ox1b + 2], wx1, wy0);
 
-            let r_avg = (r00 + r01 + r10 + r11 + 2) >> 2;
-            let g_avg = (g00 + g01 + g10 + g11 + 2) >> 2;
-            let b_avg = (b00 + b01 + b10 + b11 + 2) >> 2;
+            let b10 = bilerp_u8(r1a[ox0a], r1a[ox0b], r1b[ox0a], r1b[ox0b], wx0, wy1);
+            let g10 = bilerp_u8(r1a[ox0a + 1], r1a[ox0b + 1], r1b[ox0a + 1], r1b[ox0b + 1], wx0, wy1);
+            let r10 = bilerp_u8(r1a[ox0a + 2], r1a[ox0b + 2], r1b[ox0a + 2], r1b[ox0b + 2], wx0, wy1);
 
-            let u = (((-38 * r_avg - 74 * g_avg + 112 * b_avg + 128) >> 8) + 128).clamp(16, 240);
-            let v = (((112 * r_avg - 94 * g_avg - 18 * b_avg + 128) >> 8) + 128).clamp(16, 240);
+            let b11 = bilerp_u8(r1a[ox1a], r1a[ox1b], r1b[ox1a], r1b[ox1b], wx1, wy1);
+            let g11 = bilerp_u8(r1a[ox1a + 1], r1a[ox1b + 1], r1b[ox1a + 1], r1b[ox1b + 1], wx1, wy1);
+            let r11 = bilerp_u8(r1a[ox1a + 2], r1a[ox1b + 2], r1b[ox1a + 2], r1b[ox1b + 2], wx1, wy1);
 
-            uv_row[dx0] = u as u8;
-            uv_row[dx1] = v as u8;
+            y_row0[dx0] = rgb_to_y(r00, g00, b00);
+            y_row0[dx1] = rgb_to_y(r01, g01, b01);
+            y_row1[dx0] = rgb_to_y(r10, g10, b10);
+            y_row1[dx1] = rgb_to_y(r11, g11, b11);
+
+            let (u, v) = rgb_to_uv(
+                (r00 + r01 + r10 + r11 + 2) >> 2,
+                (g00 + g01 + g10 + g11 + 2) >> 2,
+                (b00 + b01 + b10 + b11 + 2) >> 2,
+            );
+            uv_row[dx0] = u;
+            uv_row[dx1] = v;
         }
     }
 }
@@ -512,7 +616,7 @@ mod tests {
 
     #[test]
     fn converts_bgra_to_nv12_expected_size_and_luma() {
-        // Pure white 4x4 BGRA -> 2x2 NV12
+        // Pure white 4x4 BGRA -> 2x2 NV12 (downscaled box-filter path)
         let bgra = vec![255u8; 4 * 4 * 4];
         let mut nv12 = Vec::new();
         bgra_to_nv12_scaled(&bgra, 4, 4, 2, 2, &mut nv12);
@@ -520,5 +624,33 @@ mod tests {
         assert_eq!(nv12[0], 235);
         assert_eq!(nv12[4], 128);
         assert_eq!(nv12[5], 128);
+    }
+
+    #[test]
+    fn converts_bgra_1to1_fast_path_and_averages_box_downscale() {
+        // 1:1 native fast-path: black 2x2 BGRA -> 2x2 NV12 (Y=16, UV=128)
+        let mut black_bgra = vec![0u8; 2 * 2 * 4];
+        for px in black_bgra.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        let mut nv12 = Vec::new();
+        bgra_to_nv12_scaled(&black_bgra, 2, 2, 2, 2, &mut nv12);
+        assert_eq!(nv12, vec![16, 16, 16, 16, 128, 128]);
+
+        // Box filter downscale: alternating black/white columns in 4x2 -> 2x2 averages to mid-gray
+        let mut checker = vec![0u8; 4 * 2 * 4];
+        for y in 0..2 {
+            for x in 0..4 {
+                let idx = (y * 4 + x) * 4;
+                let val = if x % 2 == 0 { 255 } else { 0 };
+                checker[idx] = val;
+                checker[idx + 1] = val;
+                checker[idx + 2] = val;
+                checker[idx + 3] = 255;
+            }
+        }
+        bgra_to_nv12_scaled(&checker, 4, 2, 2, 2, &mut nv12);
+        assert_eq!(nv12.len(), 6);
+        assert!(nv12[0] > 110 && nv12[0] < 140);
     }
 }

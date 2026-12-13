@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link2, Monitor, Settings } from "lucide-react";
+import appIcon from "./assets/app-icon.png";
 import { ControlledNotice } from "./components/ControlledNotice";
 import { DashboardView } from "./components/DashboardView";
 import { LoginView } from "./components/LoginView";
@@ -82,7 +83,7 @@ function MainApp() {
   if (!boot) {
     return (
       <div className="loading-screen">
-        <Monitor size={32} />
+        <img src={appIcon} alt="DeskKite" className="loading-logo" />
         <p>{loadError ? `${t("loadFailed")}${loadError}` : t("loading")}</p>
       </div>
     );
@@ -118,36 +119,37 @@ function MainApp() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="sidebar-brand">
-          <div className="brand-logo small">
-            <Monitor size={18} />
-          </div>
-          <span>FreeDesk</span>
+          <img src={appIcon} alt="DeskKite" className="brand-logo-img small" />
+          <span>DeskKite</span>
         </div>
 
         <nav className="nav-list">
           <button
             type="button"
+            title={t("navDevices")}
             className={activeTab === "devices" ? "active" : ""}
             onClick={() => setActiveTab("devices")}
           >
             <Monitor size={17} />
-            {t("navDevices")}
+            <span>{t("navDevices")}</span>
           </button>
           <button
             type="button"
+            title={t("navPairing")}
             className={activeTab === "pairing" ? "active" : ""}
             onClick={() => setActiveTab("pairing")}
           >
             <Link2 size={17} />
-            {t("navPairing")}
+            <span>{t("navPairing")}</span>
           </button>
           <button
             type="button"
+            title={t("navSettings")}
             className={activeTab === "settings" ? "active" : ""}
             onClick={() => setActiveTab("settings")}
           >
             <Settings size={17} />
-            {t("navSettings")}
+            <span>{t("navSettings")}</span>
           </button>
         </nav>
 
@@ -160,36 +162,38 @@ function MainApp() {
       </aside>
 
       <main className="main-content">
-        {activeTab === "devices" ? (
-          <DashboardView
-            status={boot.status}
-            devices={devices}
-            display={boot.display}
-            daemonConnected={boot.daemon_connected}
-            onRefresh={loadAll}
-            onStatusChange={(next) =>
-              setBoot((prev) => (prev ? { ...prev, status: next } : prev))
-            }
-          />
-        ) : activeTab === "pairing" ? (
-          <TempPairingView
-            defaultHostname={boot.hostname}
-            isGuest={false}
-            activeControlledBy={boot.status.active_controlled_by}
-          />
-        ) : (
-          <SettingsView
-            status={boot.status}
-            apiBaseUrl={boot.api_base_url}
-            onStatusChange={(next) =>
-              setBoot((prev) => (prev ? { ...prev, status: next } : prev))
-            }
-            onLogout={async () => {
-              await api.logout();
-              await loadAll();
-            }}
-          />
-        )}
+        <div key={activeTab} className="view-transition">
+          {activeTab === "devices" ? (
+            <DashboardView
+              status={boot.status}
+              devices={devices}
+              display={boot.display}
+              daemonConnected={boot.daemon_connected}
+              onRefresh={loadAll}
+              onStatusChange={(next) =>
+                setBoot((prev) => (prev ? { ...prev, status: next } : prev))
+              }
+            />
+          ) : activeTab === "pairing" ? (
+            <TempPairingView
+              defaultHostname={boot.hostname}
+              isGuest={false}
+              activeControlledBy={boot.status.active_controlled_by}
+            />
+          ) : (
+            <SettingsView
+              status={boot.status}
+              apiBaseUrl={boot.api_base_url}
+              onStatusChange={(next) =>
+                setBoot((prev) => (prev ? { ...prev, status: next } : prev))
+              }
+              onLogout={async () => {
+                await api.logout();
+                await loadAll();
+              }}
+            />
+          )}
+        </div>
       </main>
     </div>
   );

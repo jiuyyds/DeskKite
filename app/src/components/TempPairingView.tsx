@@ -44,7 +44,7 @@ export function TempPairingView({
 }: TempPairingViewProps) {
   const { t } = useI18n();
   const [roleTab, setRoleTab] = useState<"host" | "controller">("host");
-  const [localAlias, setLocalAlias] = useState(defaultHostname || "FreeDesk PC");
+  const [localAlias, setLocalAlias] = useState(defaultHostname || "DeskKite PC");
   const [preferVirtualDisplay, setPreferVirtualDisplay] = useState(false);
   const [joinCodeInput, setJoinCodeInput] = useState("");
   const [qualityMode, setQualityMode] = useState<QualityMode>("auto");
@@ -284,7 +284,7 @@ export function TempPairingView({
       {error && <div className="alert error">{error}</div>}
 
       {session && session.status !== "destroyed" ? (
-        <div className="pairing-active-card">
+        <div className="pairing-active-card panel-fade">
           <div className="pairing-status-head">
             <span className={`badge ${session.status === "paired" ? "ok" : "busy"}`}>
               {session.status === "waiting"
@@ -426,7 +426,7 @@ export function TempPairingView({
           </label>
 
           {roleTab === "host" ? (
-            <div className="pairing-role-panel">
+            <div key="host" className="pairing-role-panel panel-fade">
               <label className="checkbox-row">
                 <input
                   type="checkbox"
@@ -445,7 +445,7 @@ export function TempPairingView({
               </button>
             </div>
           ) : (
-            <form onSubmit={handleJoinCode} className="pairing-role-panel">
+            <form key="controller" onSubmit={handleJoinCode} className="pairing-role-panel panel-fade">
               <label className="field">
                 <span>{t("enterCodeLabel")}</span>
                 <input
