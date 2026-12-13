@@ -99,7 +99,21 @@ FreeDesk 采用 **“零成本云端控制面 + 本地双进程守护架构 + �
 
 ---
 
-## 5. 里程碑规划
+## 5. 一次性 6 位配对码（无登录 / 已登录通用临时远控）架构
+
+为支持无需账号登录即可完成的单次临时协助，云端控制面新增 `temp_pairings` 表与 4 个无登录态接口（若请求携带有效 Bearer Token，也会记录创建者 `created_by_user_id`）：
+
+1. **配对码字符集**：`23456789ABCDEFGHJKLMNPQRSTUVWXYZ`（32 选 6，剔除 `0/O/1/I/L`，高可读性）。
+2. **D1 表 `temp_pairings`**：保存 `code`、`status`（`waiting` / `paired` / `destroyed`）、`host_token_hash`、`controller_token_hash`、一次性隔离虚拟网凭据（`mesh_network_name = freedesk-tmp-*` + 随机 24 字节 `mesh_network_secret`）、双方设备名与虚拟 IP、过期/配对/销毁时间戳。
+3. **接口契约与单次销毁保证**：
+   * `POST /api/pairing/create`：生成唯一 6 位配对码、`host_token`（`fdph_*`）及一次性 `mesh` 与 `public_nodes`，状态为 `waiting`。
+   * `POST /api/pairing/join`：原子更新 `WHERE code = ? AND status = 'waiting'` 防止并发重入；成功后置为 `paired` 并返回 `controller_token`（`fdpc_*`）与临时 `mesh`；任何二次加入均返回 `409 PAIRING_ALREADY_USED`。
+   * `POST /api/pairing/status`：仅允许持有对应 `host_token` 或 `controller_token` 的双方轮询状态与同步虚拟 IP；超时未配对自动标记 `destroyed`。
+   * `POST /api/pairing/destroy`：任意一方断开时调用，立即将 `status` 置为 `destroyed` 并清空 `mesh_network_secret`，另一方轮询即刻终止。
+
+---
+
+## 6. 里程碑规划
 
 * **Milestone 0（核心链路 PoC，当前阶段）**：验证 Cloudflare Workers + D1 控制面、Windows 显示器检测、带宽自适应引擎逻辑及本机 Sunshine/Apollo 配对协议与命令行拉流生成。
 * **Milestone 1（守护进程与组网闭环）**：Rust `freedesk-daemon`（Windows Service + EasyTier + 本地 Named Pipe + 自动配对网关 + 带宽探测）。

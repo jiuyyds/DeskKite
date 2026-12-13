@@ -266,6 +266,85 @@ async function main() {
     assert.equal(meOtp.json.user.email, emailOtp);
   }
 
+  // 12. Single-use 6-char alphanumeric pairing flow (no login required)
+  const pCreate = await req("/api/pairing/create", {
+    method: "POST",
+    body: { host_name: "Guest Host PC", prefer_virtual_display: true },
+  });
+  assert.equal(pCreate.status, 201);
+  assert.match(pCreate.json.code, /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/);
+  assert.equal(pCreate.json.status, "waiting");
+  assert.ok(pCreate.json.host_token.startsWith("fdph_"));
+  assert.ok(pCreate.json.mesh.network_name.startsWith("freedesk-tmp-"));
+  assert.ok(Array.isArray(pCreate.json.public_nodes));
+
+  const pStatusWaiting = await req("/api/pairing/status", {
+    method: "POST",
+    body: { code: pCreate.json.code, session_token: pCreate.json.host_token },
+  });
+  assert.equal(pStatusWaiting.status, 200);
+  assert.equal(pStatusWaiting.json.role, "host");
+  assert.equal(pStatusWaiting.json.status, "waiting");
+
+  // Join with lowercase + space formatting
+  const lowerSpacedCode = `${pCreate.json.code.slice(0, 3).toLowerCase()} ${pCreate.json.code.slice(3).toLowerCase()}`;
+  const pJoin = await req("/api/pairing/join", {
+    method: "POST",
+    body: { code: lowerSpacedCode, controller_name: "Guest Laptop" },
+  });
+  assert.equal(pJoin.status, 200);
+  assert.equal(pJoin.json.status, "paired");
+  assert.ok(pJoin.json.controller_token.startsWith("fdpc_"));
+  assert.equal(pJoin.json.mesh.network_secret, pCreate.json.mesh.network_secret);
+  assert.equal(pJoin.json.host.host_name, "Guest Host PC");
+  assert.equal(pJoin.json.host.prefer_virtual_display, true);
+
+  // Second join on same single-use code must fail with 409
+  const pJoinSecond = await req("/api/pairing/join", {
+    method: "POST",
+    body: { code: pCreate.json.code, controller_name: "Intruder" },
+  });
+  assert.equal(pJoinSecond.status, 409);
+
+  // Host polls and sees controller joined
+  const pStatusPaired = await req("/api/pairing/status", {
+    method: "POST",
+    body: { code: pCreate.json.code, session_token: pCreate.json.host_token },
+  });
+  assert.equal(pStatusPaired.status, 200);
+  assert.equal(pStatusPaired.json.status, "paired");
+  assert.equal(pStatusPaired.json.controller_name, "Guest Laptop");
+
+  // Wrong token rejected with 403
+  const pBadToken = await req("/api/pairing/status", {
+    method: "POST",
+    body: { code: pCreate.json.code, session_token: "fdpc_wrong" },
+  });
+  assert.equal(pBadToken.status, 403);
+
+  // Controller disconnects -> destroys pairing immediately
+  const pDestroy = await req("/api/pairing/destroy", {
+    method: "POST",
+    body: { code: pCreate.json.code, session_token: pJoin.json.controller_token },
+  });
+  assert.equal(pDestroy.status, 200);
+  assert.equal(pDestroy.json.status, "destroyed");
+
+  // Host sees destroyed
+  const pAfterDestroy = await req("/api/pairing/status", {
+    method: "POST",
+    body: { code: pCreate.json.code, session_token: pCreate.json.host_token },
+  });
+  assert.equal(pAfterDestroy.status, 200);
+  assert.equal(pAfterDestroy.json.status, "destroyed");
+
+  // Joining after destroy returns 404
+  const pJoinAfterDestroy = await req("/api/pairing/join", {
+    method: "POST",
+    body: { code: pCreate.json.code, controller_name: "Late" },
+  });
+  assert.equal(pJoinAfterDestroy.status, 404);
+
   console.log("ALL API INTEGRATION TESTS PASSED.");
 }
 

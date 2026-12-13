@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { KeyRound, Mail, Monitor, ShieldCheck } from "lucide-react";
+import { KeyRound, Link2, Mail, Monitor, ShieldCheck } from "lucide-react";
 import { api } from "../tauriApi";
 import type { DaemonStatus } from "../types";
 
@@ -8,6 +8,7 @@ interface LoginViewProps {
   apiBaseUrl: string;
   daemonConnected: boolean;
   onSuccess: (status: DaemonStatus) => void;
+  onEnterGuestPairing: () => void;
 }
 
 export function LoginView({
@@ -15,6 +16,7 @@ export function LoginView({
   apiBaseUrl,
   daemonConnected,
   onSuccess,
+  onEnterGuestPairing,
 }: LoginViewProps) {
   const [tab, setTab] = useState<"otp" | "password">("otp");
   const [passwordMode, setPasswordMode] = useState<"login" | "register">("login");
@@ -224,6 +226,17 @@ export function LoginView({
                   : "注册并上线"}
           </button>
         </form>
+
+        <div className="guest-entry-banner">
+          <button
+            type="button"
+            className="btn-secondary full-width"
+            onClick={onEnterGuestPairing}
+          >
+            <Link2 size={15} />
+            无登录临时远控（6 位单次配对码）
+          </button>
+        </div>
 
         <div className="login-footer">
           <span className="inline-badge">

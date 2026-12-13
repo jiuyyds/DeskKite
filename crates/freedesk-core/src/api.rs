@@ -114,6 +114,61 @@ pub struct OtpSendResponse {
     pub dev_code: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TempPairingHostInfo {
+    pub host_name: String,
+    pub host_virtual_ip: Option<String>,
+    pub prefer_virtual_display: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TempPairingCreateResponse {
+    pub ok: bool,
+    pub code: String,
+    pub status: String,
+    pub host_token: String,
+    pub expires_in: i64,
+    pub expires_at: i64,
+    pub mesh: MeshCredentials,
+    pub public_nodes: Vec<PublicNode>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TempPairingJoinResponse {
+    pub ok: bool,
+    pub code: String,
+    pub status: String,
+    pub controller_token: String,
+    pub expires_at: i64,
+    pub host: TempPairingHostInfo,
+    pub mesh: MeshCredentials,
+    pub public_nodes: Vec<PublicNode>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TempPairingStatusResponse {
+    pub ok: bool,
+    pub code: String,
+    pub role: String,
+    pub status: String,
+    pub host_name: String,
+    pub host_virtual_ip: Option<String>,
+    pub host_prefer_virtual_display: bool,
+    pub controller_name: Option<String>,
+    pub controller_virtual_ip: Option<String>,
+    pub expires_at: i64,
+    pub paired_at: Option<i64>,
+    pub destroyed_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TempPairingDestroyResponse {
+    pub ok: bool,
+    pub code: String,
+    pub status: String,
+    pub destroyed_at: i64,
+}
+
 #[derive(Debug, Deserialize)]
 struct ApiErrorEnvelope {
     error: Option<ApiErrorBody>,
@@ -363,6 +418,74 @@ impl ApiClient {
             .http
             .get(format!("{}/api/network/bootstrap", self.base_url))
             .bearer_auth(access_token)
+            .send()
+            .await?;
+        Self::parse_json(res).await
+    }
+
+    pub async fn create_temp_pairing(
+        &self,
+        host_name: &str,
+        prefer_virtual_display: bool,
+    ) -> Result<TempPairingCreateResponse, ApiError> {
+        let res = self
+            .http
+            .post(format!("{}/api/pairing/create", self.base_url))
+            .json(&serde_json::json!({
+                "host_name": host_name,
+                "prefer_virtual_display": prefer_virtual_display,
+            }))
+            .send()
+            .await?;
+        Self::parse_json(res).await
+    }
+
+    pub async fn join_temp_pairing(
+        &self,
+        code: &str,
+        controller_name: &str,
+    ) -> Result<TempPairingJoinResponse, ApiError> {
+        let res = self
+            .http
+            .post(format!("{}/api/pairing/join", self.base_url))
+            .json(&serde_json::json!({
+                "code": code,
+                "controller_name": controller_name,
+            }))
+            .send()
+            .await?;
+        Self::parse_json(res).await
+    }
+
+    pub async fn get_temp_pairing_status(
+        &self,
+        code: &str,
+        session_token: &str,
+    ) -> Result<TempPairingStatusResponse, ApiError> {
+        let res = self
+            .http
+            .post(format!("{}/api/pairing/status", self.base_url))
+            .json(&serde_json::json!({
+                "code": code,
+                "session_token": session_token,
+            }))
+            .send()
+            .await?;
+        Self::parse_json(res).await
+    }
+
+    pub async fn destroy_temp_pairing(
+        &self,
+        code: &str,
+        session_token: &str,
+    ) -> Result<TempPairingDestroyResponse, ApiError> {
+        let res = self
+            .http
+            .post(format!("{}/api/pairing/destroy", self.base_url))
+            .json(&serde_json::json!({
+                "code": code,
+                "session_token": session_token,
+            }))
             .send()
             .await?;
         Self::parse_json(res).await

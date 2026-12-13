@@ -48,6 +48,25 @@ export interface EmailOtpRow {
   created_at: number;
 }
 
+export interface TempPairingRow {
+  code: string;
+  status: "waiting" | "paired" | "destroyed";
+  host_token_hash: string;
+  controller_token_hash: string | null;
+  host_name: string;
+  host_virtual_ip: string | null;
+  host_prefer_virtual_display: number;
+  controller_name: string | null;
+  controller_virtual_ip: string | null;
+  mesh_network_name: string;
+  mesh_network_secret: string;
+  created_by_user_id: string | null;
+  expires_at: number;
+  paired_at: number | null;
+  destroyed_at: number | null;
+  created_at: number;
+}
+
 export interface PublicNodeRow {
   id: number;
   uri: string;

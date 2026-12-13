@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use freedesk_core::api::{
     ApiClient, AuthSessionResponse, DeviceRecord, PatchDeviceRequest, RegisterDeviceRequest,
-    UserInfo,
+    TempPairingCreateResponse, TempPairingDestroyResponse, TempPairingJoinResponse,
+    TempPairingStatusResponse, UserInfo,
 };
 use freedesk_core::ipc::{DaemonStatus, DisplayReport, IpcRequest, IpcResponse};
 use freedesk_core::DEFAULT_API_BASE_URL;
@@ -30,6 +31,16 @@ pub struct OtpSentResult {
     pub dev_code: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ActiveTempPairing {
+    pub code: String,
+    pub role: String,
+    pub session_token: String,
+    pub mesh_network_name: String,
+    pub peer_name: Option<String>,
+    pub expires_at: i64,
+}
+
 struct FallbackSession {
     access_token: String,
     refresh_token: String,
@@ -43,6 +54,7 @@ struct FallbackSession {
 pub struct AppState {
     api: ApiClient,
     fallback: Arc<RwLock<Option<FallbackSession>>>,
+    active_pairing: Arc<RwLock<Option<ActiveTempPairing>>>,
 }
 
 impl AppState {
@@ -52,6 +64,7 @@ impl AppState {
         Self {
             api: ApiClient::new(base),
             fallback: Arc::new(RwLock::new(None)),
+            active_pairing: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -491,9 +504,144 @@ async fn get_display_status() -> Result<DisplayReport, String> {
 }
 
 #[tauri::command]
-async fn disconnect_session() -> Result<(), String> {
+async fn disconnect_session(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let _ = pipe_client::send_request(&IpcRequest::DisconnectSession).await;
+    let active = {
+        let mut guard = state.active_pairing.write().await;
+        guard.take()
+    };
+    if let Some(p) = active {
+        let _ = state
+            .api
+            .destroy_temp_pairing(&p.code, &p.session_token)
+            .await;
+    }
+    if let Some(w) = app.get_webview_window("toolbar") {
+        let _ = w.close();
+    }
+    if let Some(w) = app.get_webview_window("controlled-notice") {
+        let _ = w.close();
+    }
     Ok(())
+}
+
+#[tauri::command]
+async fn create_temp_pairing(
+    host_name: String,
+    prefer_virtual_display: bool,
+    state: State<'_, AppState>,
+) -> Result<TempPairingCreateResponse, String> {
+    let name = if host_name.trim().is_empty() {
+        local_hostname()
+    } else {
+        host_name.trim().to_string()
+    };
+    let resp = state
+        .api
+        .create_temp_pairing(&name, prefer_virtual_display)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut guard = state.active_pairing.write().await;
+    *guard = Some(ActiveTempPairing {
+        code: resp.code.clone(),
+        role: "host".to_string(),
+        session_token: resp.host_token.clone(),
+        mesh_network_name: resp.mesh.network_name.clone(),
+        peer_name: None,
+        expires_at: resp.expires_at,
+    });
+    Ok(resp)
+}
+
+#[tauri::command]
+async fn join_temp_pairing(
+    code: String,
+    controller_name: String,
+    state: State<'_, AppState>,
+) -> Result<TempPairingJoinResponse, String> {
+    let name = if controller_name.trim().is_empty() {
+        local_hostname()
+    } else {
+        controller_name.trim().to_string()
+    };
+    let resp = state
+        .api
+        .join_temp_pairing(&code, &name)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut guard = state.active_pairing.write().await;
+    *guard = Some(ActiveTempPairing {
+        code: resp.code.clone(),
+        role: "controller".to_string(),
+        session_token: resp.controller_token.clone(),
+        mesh_network_name: resp.mesh.network_name.clone(),
+        peer_name: Some(resp.host.host_name.clone()),
+        expires_at: resp.expires_at,
+    });
+    Ok(resp)
+}
+
+#[tauri::command]
+async fn get_temp_pairing_status(
+    code: String,
+    session_token: String,
+    state: State<'_, AppState>,
+) -> Result<TempPairingStatusResponse, String> {
+    let resp = state
+        .api
+        .get_temp_pairing_status(&code, &session_token)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut guard = state.active_pairing.write().await;
+    if resp.status == "destroyed" {
+        if guard.as_ref().is_some_and(|p| p.code == resp.code) {
+            *guard = None;
+        }
+    } else if let Some(ref mut p) = *guard {
+        if p.code == resp.code {
+            p.peer_name = if p.role == "host" {
+                resp.controller_name.clone()
+            } else {
+                Some(resp.host_name.clone())
+            };
+        }
+    }
+    Ok(resp)
+}
+
+#[tauri::command]
+async fn destroy_temp_pairing(
+    code: String,
+    session_token: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<TempPairingDestroyResponse, String> {
+    let resp = state
+        .api
+        .destroy_temp_pairing(&code, &session_token)
+        .await
+        .map_err(|e| e.to_string())?;
+    {
+        let mut guard = state.active_pairing.write().await;
+        if guard.as_ref().is_some_and(|p| p.code == code) {
+            *guard = None;
+        }
+    }
+    if let Some(w) = app.get_webview_window("toolbar") {
+        let _ = w.close();
+    }
+    if let Some(w) = app.get_webview_window("controlled-notice") {
+        let _ = w.close();
+    }
+    Ok(resp)
+}
+
+#[tauri::command]
+async fn get_active_temp_pairing(
+    state: State<'_, AppState>,
+) -> Result<Option<ActiveTempPairing>, String> {
+    let guard = state.active_pairing.read().await;
+    Ok(guard.clone())
 }
 
 #[tauri::command]
@@ -612,6 +760,11 @@ pub fn run() {
             set_prefer_virtual_display,
             get_display_status,
             disconnect_session,
+            create_temp_pairing,
+            join_temp_pairing,
+            get_temp_pairing_status,
+            destroy_temp_pairing,
+            get_active_temp_pairing,
             open_control_toolbar,
             open_controlled_notice,
             close_current_window,

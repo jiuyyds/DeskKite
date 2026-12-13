@@ -72,4 +72,74 @@ export interface OtpSentResult {
   dev_code: string | null;
 }
 
+export interface MeshCredentials {
+  network_name: string;
+  network_secret: string;
+}
+
+export interface PublicNode {
+  uri: string;
+  region: string;
+  priority: number;
+}
+
+export interface TempPairingHostInfo {
+  host_name: string;
+  host_virtual_ip: string | null;
+  prefer_virtual_display: boolean;
+}
+
+export interface TempPairingCreateResponse {
+  ok: boolean;
+  code: string;
+  status: "waiting" | "paired" | "destroyed";
+  host_token: string;
+  expires_in: number;
+  expires_at: number;
+  mesh: MeshCredentials;
+  public_nodes: PublicNode[];
+}
+
+export interface TempPairingJoinResponse {
+  ok: boolean;
+  code: string;
+  status: "waiting" | "paired" | "destroyed";
+  controller_token: string;
+  expires_at: number;
+  host: TempPairingHostInfo;
+  mesh: MeshCredentials;
+  public_nodes: PublicNode[];
+}
+
+export interface TempPairingStatusResponse {
+  ok: boolean;
+  code: string;
+  role: "host" | "controller";
+  status: "waiting" | "paired" | "destroyed";
+  host_name: string;
+  host_virtual_ip: string | null;
+  host_prefer_virtual_display: boolean;
+  controller_name: string | null;
+  controller_virtual_ip: string | null;
+  expires_at: number;
+  paired_at: number | null;
+  destroyed_at: number | null;
+}
+
+export interface TempPairingDestroyResponse {
+  ok: boolean;
+  code: string;
+  status: "destroyed";
+  destroyed_at: number;
+}
+
+export interface ActiveTempPairing {
+  code: string;
+  role: "host" | "controller";
+  session_token: string;
+  mesh_network_name: string;
+  peer_name: string | null;
+  expires_at: number;
+}
+
 export type QualityMode = "auto" | "ultra" | "high" | "balanced" | "smooth";

@@ -1,10 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  ActiveTempPairing,
   AppBootstrapState,
   DaemonStatus,
   DeviceRecord,
   DisplayReport,
   OtpSentResult,
+  TempPairingCreateResponse,
+  TempPairingDestroyResponse,
+  TempPairingJoinResponse,
+  TempPairingStatusResponse,
 } from "./types";
 
 export const api = {
@@ -32,4 +37,16 @@ export const api = {
   openControlledNotice: (controllerName: string) =>
     invoke<void>("open_controlled_notice", { controllerName }),
   closeCurrentWindow: () => invoke<void>("close_current_window"),
+  createTempPairing: (hostName: string, preferVirtualDisplay: boolean) =>
+    invoke<TempPairingCreateResponse>("create_temp_pairing", {
+      hostName,
+      preferVirtualDisplay,
+    }),
+  joinTempPairing: (code: string, controllerName: string) =>
+    invoke<TempPairingJoinResponse>("join_temp_pairing", { code, controllerName }),
+  getTempPairingStatus: (code: string, sessionToken: string) =>
+    invoke<TempPairingStatusResponse>("get_temp_pairing_status", { code, sessionToken }),
+  destroyTempPairing: (code: string, sessionToken: string) =>
+    invoke<TempPairingDestroyResponse>("destroy_temp_pairing", { code, sessionToken }),
+  getActiveTempPairing: () => invoke<ActiveTempPairing | null>("get_active_temp_pairing"),
 };

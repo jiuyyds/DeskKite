@@ -17,6 +17,7 @@ import type {
   JwtPayload,
   PublicNodeRow,
   RefreshTokenRow,
+  TempPairingRow,
   UserRow,
 } from "./types";
 
@@ -25,12 +26,29 @@ const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 3600; // 30 days
 const OTP_TTL_SECONDS = 600; // 10 minutes
 const OTP_COOLDOWN_SECONDS = 60;
 const OTP_MAX_ATTEMPTS = 5;
+const PAIRING_TTL_SECONDS = 900; // 15 minutes
+const PAIRING_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"; // 32 chars (no 0/O/1/I/L)
+const PAIRING_CODE_REGEX = /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function generateSixDigitCode(): string {
   const buf = new Uint32Array(1);
   crypto.getRandomValues(buf);
   return String(buf[0] % 1_000_000).padStart(6, "0");
+}
+
+function generatePairingCode(): string {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (let i = 0; i < 6; i++) {
+    out += PAIRING_ALPHABET[bytes[i] & 31];
+  }
+  return out;
+}
+
+function normalizePairingCode(raw: string): string {
+  return raw.replace(/[\s-]+/g, "").toUpperCase();
 }
 
 async function createUserRecord(env: Env, email: string, password: string): Promise<UserRow> {
@@ -637,6 +655,315 @@ async function handleNetworkBootstrap(env: Env, auth: JwtPayload): Promise<Respo
   });
 }
 
+async function listPublicNodes(env: Env) {
+  const nodes = await env.DB.prepare(
+    "SELECT * FROM public_nodes WHERE enabled = 1 ORDER BY priority ASC, id ASC",
+  ).all<PublicNodeRow>();
+  return (nodes.results ?? []).map((n) => ({
+    uri: n.uri,
+    region: n.region,
+    priority: n.priority,
+  }));
+}
+
+async function resolveOptionalUserId(request: Request, env: Env): Promise<string | null> {
+  const token = extractBearerToken(request);
+  if (!token) return null;
+  const payload = await verifyJwt(token, env.JWT_SECRET);
+  return payload ? payload.sub : null;
+}
+
+async function resolvePairingRole(
+  row: TempPairingRow,
+  sessionToken: string,
+): Promise<"host" | "controller" | null> {
+  const candidateHash = await sha256Hex(sessionToken);
+  const candidateBytes = hexToBytes(candidateHash);
+  if (constantTimeEqual(candidateBytes, hexToBytes(row.host_token_hash))) {
+    return "host";
+  }
+  if (
+    row.controller_token_hash &&
+    constantTimeEqual(candidateBytes, hexToBytes(row.controller_token_hash))
+  ) {
+    return "controller";
+  }
+  return null;
+}
+
+async function handlePairingCreate(request: Request, env: Env): Promise<Response> {
+  const body =
+    (await readJsonBody<{
+      host_name?: string;
+      virtual_ip?: string | null;
+      prefer_virtual_display?: boolean;
+    }>(request)) ?? {};
+
+  const now = Math.floor(Date.now() / 1000);
+  const expiresAt = now + PAIRING_TTL_SECONDS;
+  const hostName =
+    typeof body.host_name === "string" && body.host_name.trim()
+      ? body.host_name.trim().slice(0, 128)
+      : "Windows 被控端";
+  const hostVirtualIp =
+    typeof body.virtual_ip === "string" && body.virtual_ip.trim() ? body.virtual_ip.trim() : null;
+  const preferVirtualDisplay = body.prefer_virtual_display === true ? 1 : 0;
+
+  const createdByUserId = await resolveOptionalUserId(request, env);
+  const hostToken = `fdph_${randomHex(24)}`;
+  const hostTokenHash = await sha256Hex(hostToken);
+  const meshNetworkName = `freedesk-tmp-${randomHex(6)}`;
+  const meshNetworkSecret = randomHex(24);
+
+  // Best-effort cleanup of stale pairings older than 1 hour
+  await env.DB.prepare("DELETE FROM temp_pairings WHERE expires_at < ?")
+    .bind(now - 3600)
+    .run();
+
+  let createdCode: string | null = null;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const candidate = generatePairingCode();
+    try {
+      await env.DB.prepare(
+        `INSERT INTO temp_pairings (
+           code, status, host_token_hash, controller_token_hash,
+           host_name, host_virtual_ip, host_prefer_virtual_display,
+           controller_name, controller_virtual_ip,
+           mesh_network_name, mesh_network_secret, created_by_user_id,
+           expires_at, paired_at, destroyed_at, created_at
+         ) VALUES (?, 'waiting', ?, NULL, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, NULL, NULL, ?)`,
+      )
+        .bind(
+          candidate,
+          hostTokenHash,
+          hostName,
+          hostVirtualIp,
+          preferVirtualDisplay,
+          meshNetworkName,
+          meshNetworkSecret,
+          createdByUserId,
+          expiresAt,
+          now,
+        )
+        .run();
+      createdCode = candidate;
+      break;
+    } catch {
+      // Retry on rare 6-char primary key collision
+    }
+  }
+
+  if (!createdCode) {
+    return errorJson("PAIRING_CREATE_FAILED", "Failed to allocate unique pairing code", 500);
+  }
+
+  const publicNodes = await listPublicNodes(env);
+  return json(
+    {
+      ok: true,
+      code: createdCode,
+      status: "waiting",
+      host_token: hostToken,
+      expires_in: PAIRING_TTL_SECONDS,
+      expires_at: expiresAt,
+      mesh: {
+        network_name: meshNetworkName,
+        network_secret: meshNetworkSecret,
+      },
+      public_nodes: publicNodes,
+    },
+    201,
+  );
+}
+
+async function handlePairingJoin(request: Request, env: Env): Promise<Response> {
+  const body = await readJsonBody<{
+    code?: string;
+    controller_name?: string;
+    virtual_ip?: string | null;
+  }>(request);
+
+  if (!body || typeof body.code !== "string") {
+    return errorJson("INVALID_INPUT", "code is required", 400);
+  }
+
+  const code = normalizePairingCode(body.code);
+  if (!PAIRING_CODE_REGEX.test(code)) {
+    return errorJson("INVALID_PAIRING_CODE", "配对码格式无效（应为 6 位英文数字）", 400);
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  const existing = await env.DB.prepare("SELECT * FROM temp_pairings WHERE code = ?")
+    .bind(code)
+    .first<TempPairingRow>();
+
+  if (!existing || existing.status === "destroyed" || existing.expires_at <= now) {
+    if (existing && existing.status !== "destroyed" && existing.expires_at <= now) {
+      await env.DB.prepare(
+        "UPDATE temp_pairings SET status = 'destroyed', mesh_network_secret = '', destroyed_at = ? WHERE code = ?",
+      )
+        .bind(now, code)
+        .run();
+    }
+    return errorJson("PAIRING_NOT_FOUND", "配对码不存在、已过期或已销毁", 404);
+  }
+
+  if (existing.status !== "waiting") {
+    return errorJson("PAIRING_ALREADY_USED", "该单次配对码已被使用", 409);
+  }
+
+  const controllerName =
+    typeof body.controller_name === "string" && body.controller_name.trim()
+      ? body.controller_name.trim().slice(0, 128)
+      : "控制端设备";
+  const controllerVirtualIp =
+    typeof body.virtual_ip === "string" && body.virtual_ip.trim() ? body.virtual_ip.trim() : null;
+  const controllerToken = `fdpc_${randomHex(24)}`;
+  const controllerTokenHash = await sha256Hex(controllerToken);
+
+  const updateRes = await env.DB.prepare(
+    `UPDATE temp_pairings
+     SET status = 'paired',
+         controller_token_hash = ?,
+         controller_name = ?,
+         controller_virtual_ip = ?,
+         paired_at = ?
+     WHERE code = ? AND status = 'waiting' AND expires_at > ?`,
+  )
+    .bind(controllerTokenHash, controllerName, controllerVirtualIp, now, code, now)
+    .run();
+
+  if (!updateRes.meta || updateRes.meta.changes !== 1) {
+    return errorJson("PAIRING_ALREADY_USED", "该单次配对码已被其他设备抢先使用", 409);
+  }
+
+  const publicNodes = await listPublicNodes(env);
+  return json({
+    ok: true,
+    code,
+    status: "paired",
+    controller_token: controllerToken,
+    expires_at: existing.expires_at,
+    host: {
+      host_name: existing.host_name,
+      host_virtual_ip: existing.host_virtual_ip,
+      prefer_virtual_display: existing.host_prefer_virtual_display === 1,
+    },
+    mesh: {
+      network_name: existing.mesh_network_name,
+      network_secret: existing.mesh_network_secret,
+    },
+    public_nodes: publicNodes,
+  });
+}
+
+async function handlePairingStatus(request: Request, env: Env): Promise<Response> {
+  const body = await readJsonBody<{
+    code?: string;
+    session_token?: string;
+    virtual_ip?: string | null;
+  }>(request);
+
+  if (!body || typeof body.code !== "string" || typeof body.session_token !== "string") {
+    return errorJson("INVALID_INPUT", "code and session_token are required", 400);
+  }
+
+  const code = normalizePairingCode(body.code);
+  const row = await env.DB.prepare("SELECT * FROM temp_pairings WHERE code = ?")
+    .bind(code)
+    .first<TempPairingRow>();
+
+  if (!row) {
+    return errorJson("PAIRING_NOT_FOUND", "配对会话不存在", 404);
+  }
+
+  const role = await resolvePairingRole(row, body.session_token.trim());
+  if (!role) {
+    return errorJson("FORBIDDEN", "无效的配对会话凭证", 403);
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  let status = row.status;
+  let destroyedAt = row.destroyed_at;
+  if (status !== "destroyed" && row.expires_at <= now) {
+    status = "destroyed";
+    destroyedAt = now;
+    await env.DB.prepare(
+      "UPDATE temp_pairings SET status = 'destroyed', mesh_network_secret = '', destroyed_at = ? WHERE code = ?",
+    )
+      .bind(now, code)
+      .run();
+  } else if (
+    status !== "destroyed" &&
+    typeof body.virtual_ip === "string" &&
+    body.virtual_ip.trim()
+  ) {
+    const vip = body.virtual_ip.trim();
+    if (role === "host" && vip !== row.host_virtual_ip) {
+      await env.DB.prepare("UPDATE temp_pairings SET host_virtual_ip = ? WHERE code = ?")
+        .bind(vip, code)
+        .run();
+      row.host_virtual_ip = vip;
+    } else if (role === "controller" && vip !== row.controller_virtual_ip) {
+      await env.DB.prepare("UPDATE temp_pairings SET controller_virtual_ip = ? WHERE code = ?")
+        .bind(vip, code)
+        .run();
+      row.controller_virtual_ip = vip;
+    }
+  }
+
+  return json({
+    ok: true,
+    code: row.code,
+    role,
+    status,
+    host_name: row.host_name,
+    host_virtual_ip: row.host_virtual_ip,
+    host_prefer_virtual_display: row.host_prefer_virtual_display === 1,
+    controller_name: row.controller_name,
+    controller_virtual_ip: row.controller_virtual_ip,
+    expires_at: row.expires_at,
+    paired_at: row.paired_at,
+    destroyed_at: destroyedAt,
+  });
+}
+
+async function handlePairingDestroy(request: Request, env: Env): Promise<Response> {
+  const body = await readJsonBody<{ code?: string; session_token?: string }>(request);
+  if (!body || typeof body.code !== "string" || typeof body.session_token !== "string") {
+    return errorJson("INVALID_INPUT", "code and session_token are required", 400);
+  }
+
+  const code = normalizePairingCode(body.code);
+  const row = await env.DB.prepare("SELECT * FROM temp_pairings WHERE code = ?")
+    .bind(code)
+    .first<TempPairingRow>();
+
+  if (!row) {
+    return errorJson("PAIRING_NOT_FOUND", "配对会话不存在", 404);
+  }
+
+  const role = await resolvePairingRole(row, body.session_token.trim());
+  if (!role) {
+    return errorJson("FORBIDDEN", "无效的配对会话凭证", 403);
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  const destroyedAt = row.destroyed_at ?? now;
+  await env.DB.prepare(
+    "UPDATE temp_pairings SET status = 'destroyed', mesh_network_secret = '', destroyed_at = COALESCE(destroyed_at, ?) WHERE code = ?",
+  )
+    .bind(now, code)
+    .run();
+
+  return json({
+    ok: true,
+    code,
+    status: "destroyed",
+    destroyed_at: destroyedAt,
+  });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === "OPTIONS") {
@@ -677,6 +1004,20 @@ export default {
       }
       if (method === "POST" && path === "/api/auth/logout") {
         return await handleLogout(request, env);
+      }
+
+      // Single-use pairing endpoints (available both without login and while logged in)
+      if (method === "POST" && path === "/api/pairing/create") {
+        return await handlePairingCreate(request, env);
+      }
+      if (method === "POST" && path === "/api/pairing/join") {
+        return await handlePairingJoin(request, env);
+      }
+      if (method === "POST" && path === "/api/pairing/status") {
+        return await handlePairingStatus(request, env);
+      }
+      if (method === "POST" && path === "/api/pairing/destroy") {
+        return await handlePairingDestroy(request, env);
       }
 
       // Authenticated routes below

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { Monitor, Settings } from "lucide-react";
+import { Link2, Monitor, Settings } from "lucide-react";
 import { ControlledNotice } from "./components/ControlledNotice";
 import { DashboardView } from "./components/DashboardView";
 import { LoginView } from "./components/LoginView";
 import { OverlayToolbar } from "./components/OverlayToolbar";
 import { SettingsView } from "./components/SettingsView";
+import { TempPairingView } from "./components/TempPairingView";
 import { api } from "./tauriApi";
 import type { AppBootstrapState, DaemonStatus, DeviceRecord } from "./types";
 
@@ -19,7 +20,8 @@ export function App() {
 
   const [boot, setBoot] = useState<AppBootstrapState | null>(null);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
-  const [activeTab, setActiveTab] = useState<"devices" | "settings">("devices");
+  const [activeTab, setActiveTab] = useState<"devices" | "pairing" | "settings">("devices");
+  const [guestPairing, setGuestPairing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
@@ -56,12 +58,23 @@ export function App() {
   }
 
   if (!boot.status.logged_in) {
+    if (guestPairing) {
+      return (
+        <TempPairingView
+          defaultHostname={boot.hostname}
+          isGuest={true}
+          onBackToLogin={() => setGuestPairing(false)}
+        />
+      );
+    }
     return (
       <LoginView
         defaultHostname={boot.hostname}
         apiBaseUrl={boot.api_base_url}
         daemonConnected={boot.daemon_connected}
+        onEnterGuestPairing={() => setGuestPairing(true)}
         onSuccess={(nextStatus: DaemonStatus) => {
+          setGuestPairing(false);
           setBoot((prev) => (prev ? { ...prev, status: nextStatus } : prev));
           void loadAll();
         }}
@@ -87,6 +100,14 @@ export function App() {
           >
             <Monitor size={17} />
             我的设备
+          </button>
+          <button
+            type="button"
+            className={activeTab === "pairing" ? "active" : ""}
+            onClick={() => setActiveTab("pairing")}
+          >
+            <Link2 size={17} />
+            配对码远控
           </button>
           <button
             type="button"
@@ -118,6 +139,8 @@ export function App() {
               setBoot((prev) => (prev ? { ...prev, status: next } : prev))
             }
           />
+        ) : activeTab === "pairing" ? (
+          <TempPairingView defaultHostname={boot.hostname} isGuest={false} />
         ) : (
           <SettingsView
             status={boot.status}
