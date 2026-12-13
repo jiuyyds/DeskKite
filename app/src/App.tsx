@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link2, Monitor, Settings } from "lucide-react";
 import { ControlledNotice } from "./components/ControlledNotice";
 import { DashboardView } from "./components/DashboardView";
@@ -17,12 +17,16 @@ export function App() {
   if (hash.startsWith("#controlled-notice")) {
     return <ControlledNotice />;
   }
+  return <MainApp />;
+}
 
+function MainApp() {
   const [boot, setBoot] = useState<AppBootstrapState | null>(null);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [activeTab, setActiveTab] = useState<"devices" | "pairing" | "settings">("devices");
   const [guestPairing, setGuestPairing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const lastNoticedController = useRef<string | null>(null);
 
   const loadAll = useCallback(async () => {
     try {
@@ -42,11 +46,32 @@ export function App() {
 
   useEffect(() => {
     void loadAll();
-    const timer = setInterval(() => {
+    const deviceTimer = setInterval(() => {
       void loadAll();
     }, 15_000);
-    return () => clearInterval(timer);
+    const bootstrapTimer = setInterval(async () => {
+      try {
+        const b = await api.getBootstrap();
+        setBoot(b);
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 5_000);
+    return () => {
+      clearInterval(deviceTimer);
+      clearInterval(bootstrapTimer);
+    };
   }, [loadAll]);
+
+  useEffect(() => {
+    const controller = boot?.status.active_controlled_by ?? null;
+    if (controller && controller !== lastNoticedController.current) {
+      lastNoticedController.current = controller;
+      void api.openControlledNotice(controller).catch(() => {});
+    } else if (!controller) {
+      lastNoticedController.current = null;
+    }
+  }, [boot?.status.active_controlled_by]);
 
   if (!boot) {
     return (

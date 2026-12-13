@@ -33,6 +33,11 @@ struct PairPinBody {
     client_name: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct SessionStartBody {
+    controller_name: Option<String>,
+}
+
 pub fn gateway_port() -> u16 {
     std::env::var("FREEDESK_GATEWAY_PORT")
         .ok()
@@ -305,7 +310,15 @@ async fn handle_connection(
             .client_name
             .unwrap_or_else(|| "FreeDesk Client".to_string());
         return match sunshine::submit_pin(&auth, &parsed.pin, &client_name).await {
-            Ok(()) => write_http_json(&mut stream, 200, "OK", &serde_json::json!({ "ok": true })).await,
+            Ok(()) => {
+                let auth_clone = auth.clone();
+                let name_clone = client_name.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                    sunshine::grant_apollo_client_permissions(&auth_clone, &name_clone).await;
+                });
+                write_http_json(&mut stream, 200, "OK", &serde_json::json!({ "ok": true })).await
+            }
             Err(e) => {
                 write_http_json(
                     &mut stream,
@@ -316,6 +329,20 @@ async fn handle_connection(
                 .await
             }
         };
+    }
+
+    if method == "POST" && path == "/host/session-start" {
+        let controller_name = serde_json::from_slice::<SessionStartBody>(&body)
+            .ok()
+            .and_then(|b| b.controller_name)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "远程控制端".to_string());
+        {
+            let mut guard = state.write().await;
+            guard.active_controlled_by = Some(controller_name);
+        }
+        return write_http_json(&mut stream, 200, "OK", &serde_json::json!({ "ok": true })).await;
     }
 
     if method == "POST" && path == "/host/disconnect" {

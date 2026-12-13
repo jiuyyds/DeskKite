@@ -106,6 +106,8 @@ pub fn build_moonlight_stream_args(
         app_name.to_string(),
         "--display-mode".to_string(),
         "borderless".to_string(),
+        "--absolute-mouse".to_string(),
+        "--no-game-optimization".to_string(),
         "--resolution".to_string(),
         format!("{}x{}", tier.width, tier.height),
         "--fps".to_string(),
@@ -117,8 +119,79 @@ pub fn build_moonlight_stream_args(
     ];
     if audio_on_host {
         args.push("--audio-on-host".to_string());
+    } else {
+        args.push("--no-audio-on-host".to_string());
     }
     args
+}
+
+/// Parses stdout from `Moonlight.exe list <host>`, filtering out SDL/Qt diagnostic log lines.
+pub fn parse_moonlight_app_list(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            if line.is_empty() {
+                return false;
+            }
+            if line.starts_with("SDL ") || line.starts_with("Qt ") {
+                return false;
+            }
+            // Skip timestamped Qt/SDL logs like "00:00:00 - SDL Info (0): ..."
+            let bytes = line.as_bytes();
+            if bytes.len() >= 11
+                && bytes[0].is_ascii_digit()
+                && bytes[1].is_ascii_digit()
+                && bytes[2] == b':'
+                && bytes[3].is_ascii_digit()
+                && bytes[4].is_ascii_digit()
+                && bytes[5] == b':'
+                && bytes[6].is_ascii_digit()
+                && bytes[7].is_ascii_digit()
+                && &line[8..11] == " - "
+            {
+                return false;
+            }
+            true
+        })
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Resolves the best app name to launch given available apps from the host.
+pub fn resolve_target_app(
+    available_apps: &[String],
+    prefer_virtual_display: bool,
+    recommended_app: &str,
+) -> String {
+    let find_ci = |target: &str| -> Option<String> {
+        available_apps
+            .iter()
+            .find(|app| app.eq_ignore_ascii_case(target))
+            .cloned()
+    };
+
+    if prefer_virtual_display {
+        if let Some(exact) = find_ci("Desktop-Virtual") {
+            return exact;
+        }
+    }
+    if !recommended_app.trim().is_empty() {
+        if let Some(exact) = find_ci(recommended_app) {
+            return exact;
+        }
+    }
+    if let Some(exact) = find_ci("Desktop") {
+        return exact;
+    }
+    if let Some(first) = available_apps.first() {
+        return first.clone();
+    }
+    if recommended_app.trim().is_empty() {
+        "Desktop".to_string()
+    } else {
+        recommended_app.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -156,6 +229,55 @@ mod tests {
             false,
         );
         assert!(args.contains(&"borderless".to_string()));
+        assert!(args.contains(&"--absolute-mouse".to_string()));
+        assert!(args.contains(&"--no-game-optimization".to_string()));
+        assert!(args.contains(&"--no-audio-on-host".to_string()));
         assert!(!args.contains(&"--audio-on-host".to_string()));
+
+        let host_audio_args = build_moonlight_stream_args(
+            "10.144.0.10",
+            "Desktop",
+            &QUALITY_TIERS[0].to_tier(),
+            true,
+        );
+        assert!(host_audio_args.contains(&"--audio-on-host".to_string()));
+        assert!(!host_audio_args.contains(&"--no-audio-on-host".to_string()));
+    }
+
+    #[test]
+    fn parses_moonlight_app_list_filtering_logs() {
+        let output = "\
+00:00:00 - SDL Info (0): Compiled with SDL 2.32.74
+00:00:00 - Qt Info: Loaded unique ID from settings: \"e7bbe6f0c2fa3885\"
+
+Desktop
+Desktop-Virtual
+Steam Big Picture
+";
+        let apps = parse_moonlight_app_list(output);
+        assert_eq!(apps, vec!["Desktop", "Desktop-Virtual", "Steam Big Picture"]);
+    }
+
+    #[test]
+    fn resolves_target_app_by_preference_and_fallback() {
+        let apps = vec!["Steam".to_string(), "desktop".to_string(), "Desktop-Virtual".to_string()];
+        assert_eq!(
+            resolve_target_app(&apps, true, "Desktop"),
+            "Desktop-Virtual"
+        );
+        assert_eq!(
+            resolve_target_app(&apps, false, "Desktop"),
+            "desktop"
+        );
+
+        let limited = vec!["Steam".to_string()];
+        assert_eq!(
+            resolve_target_app(&limited, true, "Desktop-Virtual"),
+            "Steam"
+        );
+        assert_eq!(
+            resolve_target_app(&[], false, "Desktop-Virtual"),
+            "Desktop-Virtual"
+        );
     }
 }

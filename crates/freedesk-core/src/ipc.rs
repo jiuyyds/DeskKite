@@ -117,6 +117,7 @@ pub enum IpcRequest {
         prefer: bool,
     },
     GetRuntimeStatus,
+    GetActiveMeshSecret,
     ConfigureSunshineAuth {
         username: String,
         password: String,
@@ -155,6 +156,9 @@ pub enum IpcResponse {
     },
     RuntimeStatus {
         runtime: RuntimeStatus,
+    },
+    MeshSecret {
+        secret: Option<String>,
     },
     StreamConnected {
         result: StreamConnectResult,

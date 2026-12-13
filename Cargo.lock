@@ -202,6 +202,7 @@ name = "freedesk-daemon"
 version = "0.1.0"
 dependencies = [
  "freedesk-core",
+ "reqwest",
  "serde",
  "serde_json",
  "thiserror",

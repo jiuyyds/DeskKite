@@ -1,3 +1,5 @@
+use std::ffi::c_void;
+use std::ptr::null_mut;
 use std::sync::Arc;
 
 use freedesk_core::api::{ApiClient, AuthSessionResponse, PatchDeviceRequest, RegisterDeviceRequest};
@@ -6,9 +8,14 @@ use freedesk_core::ipc::{
 };
 use freedesk_core::NAMED_PIPE_PATH;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::windows::named_pipe::ServerOptions;
+use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::sync::{Mutex, RwLock};
 use tracing::{error, info, warn};
+use windows_sys::Win32::Foundation::{LocalFree, HLOCAL};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 
 use crate::controller::StreamManager;
 use crate::credentials::{
@@ -123,11 +130,49 @@ pub async fn start_account_mesh_if_possible(ctx: &DaemonContext) {
     }
 }
 
+/// Grants LocalSystem + Administrators full access and Authenticated Users read/write access
+/// so interactive desktop UI processes can talk to `FreeDeskService` (Session 0 LocalSystem).
+const PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
+
+fn create_pipe_server(first_instance: bool) -> Result<NamedPipeServer, String> {
+    let mut sddl_wide: Vec<u16> = PIPE_SDDL.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+
+    let converted = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl_wide.as_mut_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            null_mut(),
+        )
+    };
+
+    if converted == 0 || sd.is_null() {
+        return Err("failed to build Named Pipe security descriptor".to_string());
+    }
+
+    let mut sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd,
+        bInheritHandle: 0,
+    };
+
+    let mut opts = ServerOptions::new();
+    if first_instance {
+        opts.first_pipe_instance(true);
+    }
+
+    let created = unsafe {
+        opts.create_with_security_attributes_raw(NAMED_PIPE_PATH, &mut sa as *mut _ as *mut c_void)
+    };
+    unsafe {
+        LocalFree(sd as HLOCAL);
+    }
+    created.map_err(|e| format!("failed to create named pipe {NAMED_PIPE_PATH}: {e}"))
+}
+
 pub async fn run_named_pipe_server(ctx: DaemonContext) -> Result<(), String> {
-    let mut server = ServerOptions::new()
-        .first_pipe_instance(true)
-        .create(NAMED_PIPE_PATH)
-        .map_err(|e| format!("failed to create named pipe {NAMED_PIPE_PATH}: {e}"))?;
+    let mut server = create_pipe_server(true)?;
 
     info!("Named pipe IPC listening on {}", NAMED_PIPE_PATH);
 
@@ -137,9 +182,7 @@ pub async fn run_named_pipe_server(ctx: DaemonContext) -> Result<(), String> {
             continue;
         }
         let connected = server;
-        server = ServerOptions::new()
-            .create(NAMED_PIPE_PATH)
-            .map_err(|e| format!("failed to recreate named pipe instance: {e}"))?;
+        server = create_pipe_server(false)?;
 
         let c = ctx.clone();
         tokio::spawn(async move {
@@ -278,6 +321,14 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
                     easytier_error,
                 },
             }
+        }
+        IpcRequest::GetActiveMeshSecret => {
+            let guard = ctx.state.read().await;
+            let secret = guard
+                .active_mesh_secret
+                .clone()
+                .or_else(|| guard.session.as_ref().map(|s| s.mesh.network_secret.clone()));
+            IpcResponse::MeshSecret { secret }
         }
         IpcRequest::ConfigureSunshineAuth { username, password } => {
             if username.trim().is_empty() || password.is_empty() {
@@ -637,6 +688,30 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             let mut guard = ctx.state.write().await;
             guard.active_controlled_by = None;
             IpcResponse::Ok
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_pipe_security_descriptor_from_sddl() {
+        let mut sddl_wide: Vec<u16> = PIPE_SDDL.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl_wide.as_mut_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                null_mut(),
+            )
+        };
+        assert_ne!(ok, 0);
+        assert!(!sd.is_null());
+        unsafe {
+            LocalFree(sd as HLOCAL);
         }
     }
 }

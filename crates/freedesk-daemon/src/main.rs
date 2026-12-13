@@ -6,6 +6,7 @@ mod host_gateway;
 mod ipc_server;
 mod power;
 mod runtime_paths;
+mod service_install;
 mod sunshine;
 
 use std::ffi::OsString;
@@ -50,6 +51,32 @@ fn main() {
             }
             Err(err) => {
                 eprintln!("DISPLAY_PROBE_ERROR: {err}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if args.iter().any(|a| a == "--install-service") {
+        match service_install::install_service() {
+            Ok(()) => {
+                println!("FreeDeskService installed and started.");
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("INSTALL_SERVICE_ERROR: {err}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if args.iter().any(|a| a == "--uninstall-service") {
+        match service_install::uninstall_service() {
+            Ok(()) => {
+                println!("FreeDeskService stopped and removed.");
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("UNINSTALL_SERVICE_ERROR: {err}");
                 std::process::exit(1);
             }
         }
