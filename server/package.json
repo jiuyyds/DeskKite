@@ -1,0 +1,19 @@
+{
+  "name": "freedesk-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --local --port 8787",
+    "typecheck": "tsc --noEmit",
+    "db:migrate:local": "wrangler d1 migrations apply freedesk-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply freedesk-db --remote",
+    "deploy": "wrangler deploy",
+    "test": "node test/api.test.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250501.0",
+    "typescript": "^5.8.3",
+    "wrangler": "^3.114.0"
+  }
+}

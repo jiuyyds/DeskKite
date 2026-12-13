@@ -1,0 +1,198 @@
+import assert from "node:assert/strict";
+
+const BASE_URL = process.env.FREEDESK_API_URL ?? "http://127.0.0.1:8787";
+
+async function req(path, { method = "GET", token, body } = {}) {
+  const headers = {};
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+
+  const res = await fetch(`${BASE_URL}${path}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    throw new Error(`Non-JSON response (${res.status}) from ${path}: ${text}`);
+  }
+  return { status: res.status, json };
+}
+
+async function main() {
+  console.log(`Running FreeDesk API integration tests against ${BASE_URL} ...`);
+
+  // 1. Health check
+  const health = await req("/api/health");
+  assert.equal(health.status, 200);
+  assert.equal(health.json.ok, true);
+  assert.equal(health.json.service, "freedesk-api");
+
+  // 2. Unauthorized check
+  const unauth = await req("/api/me");
+  assert.equal(unauth.status, 401);
+
+  // 3. Register User A
+  const suffix = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+  const emailA = `usera-${suffix}@example.com`;
+  const emailB = `userb-${suffix}@example.com`;
+  const password = "StrongPassword123!";
+
+  const regA = await req("/api/auth/register", {
+    method: "POST",
+    body: { email: emailA, password },
+  });
+  assert.equal(regA.status, 201);
+  assert.equal(regA.json.ok, true);
+  assert.ok(regA.json.access_token);
+  assert.ok(regA.json.refresh_token);
+  assert.ok(regA.json.mesh.network_name.startsWith("freedesk-"));
+  assert.ok(regA.json.mesh.network_secret.length >= 32);
+
+  // 4. Duplicate registration rejected with 409
+  const dupA = await req("/api/auth/register", {
+    method: "POST",
+    body: { email: emailA, password },
+  });
+  assert.equal(dupA.status, 409);
+
+  // 5. Login User A
+  const loginA = await req("/api/auth/login", {
+    method: "POST",
+    body: { email: emailA, password },
+  });
+  assert.equal(loginA.status, 200);
+  assert.equal(loginA.json.mesh.network_secret, regA.json.mesh.network_secret);
+
+  // Wrong password rejected with 401
+  const badLogin = await req("/api/auth/login", {
+    method: "POST",
+    body: { email: emailA, password: "WrongPassword999" },
+  });
+  assert.equal(badLogin.status, 401);
+
+  // 6. Refresh token rotation
+  const refreshed = await req("/api/auth/refresh", {
+    method: "POST",
+    body: { refresh_token: loginA.json.refresh_token },
+  });
+  assert.equal(refreshed.status, 200);
+  assert.ok(refreshed.json.access_token);
+  assert.notEqual(refreshed.json.refresh_token, loginA.json.refresh_token);
+
+  // Reusing old refresh token must fail
+  const reuseOld = await req("/api/auth/refresh", {
+    method: "POST",
+    body: { refresh_token: loginA.json.refresh_token },
+  });
+  assert.equal(reuseOld.status, 401);
+
+  const tokenA = refreshed.json.access_token;
+
+  // 7. /api/me & /api/network/bootstrap
+  const meA = await req("/api/me", { token: tokenA });
+  assert.equal(meA.status, 200);
+  assert.equal(meA.json.user.email, emailA);
+
+  const bootstrap = await req("/api/network/bootstrap", { token: tokenA });
+  assert.equal(bootstrap.status, 200);
+  assert.equal(bootstrap.json.mesh.network_name, regA.json.mesh.network_name);
+  assert.ok(Array.isArray(bootstrap.json.public_nodes));
+  assert.ok(bootstrap.json.public_nodes.length >= 1);
+
+  // 8. Device registration, list, patch, heartbeat
+  const devReg = await req("/api/devices/register", {
+    method: "POST",
+    token: tokenA,
+    body: {
+      device_name: "Home Desktop",
+      hostname: "HOME-PC",
+      os: "windows",
+      virtual_ip: "10.144.0.10",
+      allow_remote: true,
+      prefer_virtual_display: false,
+    },
+  });
+  assert.equal(devReg.status, 201);
+  const deviceId = devReg.json.device.id;
+  assert.equal(devReg.json.device.device_name, "Home Desktop");
+  assert.equal(devReg.json.device.allow_remote, true);
+
+  const listA = await req("/api/devices", { token: tokenA });
+  assert.equal(listA.status, 200);
+  assert.equal(listA.json.devices.length, 1);
+
+  const patched = await req(`/api/devices/${deviceId}`, {
+    method: "PATCH",
+    token: tokenA,
+    body: {
+      device_name: "Study PC",
+      prefer_virtual_display: true,
+    },
+  });
+  assert.equal(patched.status, 200);
+  assert.equal(patched.json.device.device_name, "Study PC");
+  assert.equal(patched.json.device.prefer_virtual_display, true);
+
+  const hb = await req(`/api/devices/${deviceId}/heartbeat`, {
+    method: "POST",
+    token: tokenA,
+    body: { virtual_ip: "10.144.0.11" },
+  });
+  assert.equal(hb.status, 200);
+  assert.ok(hb.json.last_seen_at > 0);
+
+  // 9. Cross-user isolation check (User B cannot access/modify/delete User A's device)
+  const regB = await req("/api/auth/register", {
+    method: "POST",
+    body: { email: emailB, password },
+  });
+  assert.equal(regB.status, 201);
+  const tokenB = regB.json.access_token;
+
+  const listB = await req("/api/devices", { token: tokenB });
+  assert.equal(listB.status, 200);
+  assert.equal(listB.json.devices.length, 0);
+
+  const crossPatch = await req(`/api/devices/${deviceId}`, {
+    method: "PATCH",
+    token: tokenB,
+    body: { device_name: "Hacked" },
+  });
+  assert.equal(crossPatch.status, 404);
+
+  const crossDelete = await req(`/api/devices/${deviceId}`, {
+    method: "DELETE",
+    token: tokenB,
+  });
+  assert.equal(crossDelete.status, 404);
+
+  // 10. User A deletes their own device & logs out
+  const delA = await req(`/api/devices/${deviceId}`, {
+    method: "DELETE",
+    token: tokenA,
+  });
+  assert.equal(delA.status, 200);
+
+  const logout = await req("/api/auth/logout", {
+    method: "POST",
+    body: { refresh_token: refreshed.json.refresh_token },
+  });
+  assert.equal(logout.status, 200);
+
+  const afterLogout = await req("/api/auth/refresh", {
+    method: "POST",
+    body: { refresh_token: refreshed.json.refresh_token },
+  });
+  assert.equal(afterLogout.status, 401);
+
+  console.log("ALL API INTEGRATION TESTS PASSED.");
+}
+
+main().catch((err) => {
+  console.error("TEST FAILED:", err);
+  process.exit(1);
+});

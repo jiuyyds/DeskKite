@@ -1,0 +1,12 @@
+name = "freedesk-api"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+
+[vars]
+ENVIRONMENT = "development"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "freedesk-db"
+database_id = "REPLACE_AFTER_D1_CREATE"
+migrations_dir = "migrations"
