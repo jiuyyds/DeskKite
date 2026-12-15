@@ -72,13 +72,17 @@ function MainApp() {
 
   useEffect(() => {
     const controller = boot?.status.active_controlled_by ?? null;
-    if (controller && controller !== lastNoticedController.current) {
-      lastNoticedController.current = controller;
-      void api.openControlledNotice(controller).catch(() => {});
-    } else if (!controller) {
+    const controlling = boot?.status.active_controlling ?? null;
+    if (controller && !controlling) {
+      if (controller !== lastNoticedController.current) {
+        lastNoticedController.current = controller;
+        void api.openControlledNotice(controller).catch(() => {});
+      }
+    } else {
       lastNoticedController.current = null;
+      void api.closeControlledNotice().catch(() => {});
     }
-  }, [boot?.status.active_controlled_by]);
+  }, [boot?.status.active_controlled_by, boot?.status.active_controlling]);
 
   if (!boot) {
     return (

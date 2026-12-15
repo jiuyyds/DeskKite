@@ -57,9 +57,8 @@ impl EasyTierProcess {
 
         cmd.arg("--rpc-portal")
             .arg(&cfg.rpc_portal)
-            .arg("--latency-first")
-            .arg("--multi-thread")
-            .arg("--enable-kcp-proxy")
+            .arg("--latency-first=true")
+            .arg("--multi-thread=true")
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 

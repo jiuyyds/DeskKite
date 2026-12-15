@@ -11,15 +11,18 @@ import {
 } from "./crypto";
 import { corsPreflight, errorJson, extractBearerToken, json, readJsonBody } from "./http";
 import type {
+  AppReleaseRow,
   DeviceRow,
   EmailOtpRow,
   Env,
   JwtPayload,
   PublicNodeRow,
   RefreshTokenRow,
+  ReleasePayload,
   TempPairingRow,
   UserRow,
 } from "./types";
+export { UpdateHub } from "./update_hub";
 
 const ACCESS_TOKEN_TTL_SECONDS = 3600; // 1 hour
 const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 3600; // 30 days
@@ -626,11 +629,229 @@ async function handleDeviceHeartbeat(
     .bind(now, virtualIp, os, deviceId, auth.sub)
     .run();
 
+  const latestRelease = await queryLatestRelease(env, "windows", "x64", new URL(request.url).origin);
+
   return json({
     ok: true,
     device_id: deviceId,
     last_seen_at: now,
+    latest_release: latestRelease,
   });
+}
+
+function formatRelease(row: AppReleaseRow, origin: string): ReleasePayload {
+  return {
+    version: row.version,
+    build: row.build,
+    platform: row.platform,
+    arch: row.arch,
+    kind: row.kind === "installer" ? "installer" : "patch",
+    sha256: row.sha256,
+    size_bytes: row.size_bytes,
+    notes: row.notes,
+    mandatory: row.mandatory === 1,
+    published_at: row.published_at,
+    download_url: `${origin}/api/updates/download/${encodeURIComponent(row.r2_key)}`,
+  };
+}
+
+async function queryLatestRelease(
+  env: Env,
+  platform: string,
+  arch: string,
+  origin: string,
+): Promise<ReleasePayload | null> {
+  try {
+    const row = await env.DB.prepare(
+      `SELECT * FROM app_releases
+       WHERE platform = ? AND arch = ?
+       ORDER BY build DESC, published_at DESC
+       LIMIT 1`,
+    )
+      .bind(platform, arch)
+      .first<AppReleaseRow>();
+    return row ? formatRelease(row, origin) : null;
+  } catch {
+    return null;
+  }
+}
+
+function decodeBase64Utf8(raw: string | null): string {
+  if (!raw) return "";
+  try {
+    const bin = atob(raw);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return raw;
+  }
+}
+
+async function verifyUpdateAdminToken(request: Request, env: Env): Promise<boolean> {
+  const configured = env.UPDATE_ADMIN_TOKEN?.trim();
+  if (!configured) return false;
+  const provided = request.headers.get("X-Update-Admin-Token")?.trim();
+  if (!provided) return false;
+  const enc = new TextEncoder();
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(provided)),
+    crypto.subtle.digest("SHA-256", enc.encode(configured)),
+  ]);
+  return constantTimeEqual(new Uint8Array(a), new Uint8Array(b));
+}
+
+async function handleGetLatestUpdate(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const platform = (url.searchParams.get("platform") || "windows").trim().toLowerCase();
+  const arch = (url.searchParams.get("arch") || "x64").trim().toLowerCase();
+  const release = await queryLatestRelease(env, platform, arch, url.origin);
+  return json({ ok: true, release });
+}
+
+async function handleUpdatesWebSocket(request: Request, env: Env): Promise<Response> {
+  if (!env.UPDATE_HUB) {
+    return errorJson("UPDATE_HUB_UNAVAILABLE", "Real-time update hub is not configured", 503);
+  }
+  const hub = env.UPDATE_HUB.get(env.UPDATE_HUB.idFromName("global"));
+  return hub.fetch(request);
+}
+
+async function handleDownloadRelease(env: Env, r2Key: string): Promise<Response> {
+  if (!env.RELEASES_BUCKET) {
+    return errorJson("STORAGE_UNAVAILABLE", "Releases bucket is not configured", 503);
+  }
+  if (!r2Key || r2Key.includes("..") || r2Key.startsWith("/")) {
+    return errorJson("INVALID_KEY", "Invalid release asset key", 400);
+  }
+  const obj = await env.RELEASES_BUCKET.get(r2Key);
+  if (!obj) {
+    return errorJson("NOT_FOUND", "Release package not found", 404);
+  }
+  const headers = new Headers();
+  obj.writeHttpMetadata(headers);
+  headers.set("Content-Type", headers.get("Content-Type") || "application/octet-stream");
+  headers.set("Content-Length", String(obj.size));
+  headers.set("ETag", obj.httpEtag);
+  headers.set("Cache-Control", "public, max-age=31536000, immutable");
+  return new Response(obj.body, { status: 200, headers });
+}
+
+async function handleAdminPublishRelease(request: Request, env: Env): Promise<Response> {
+  if (!(await verifyUpdateAdminToken(request, env))) {
+    return errorJson("FORBIDDEN", "Invalid or missing X-Update-Admin-Token", 403);
+  }
+  if (!env.RELEASES_BUCKET) {
+    return errorJson("STORAGE_UNAVAILABLE", "RELEASES_BUCKET is not bound", 503);
+  }
+
+  const version = (request.headers.get("X-Release-Version") || "").trim();
+  const build = Number(request.headers.get("X-Release-Build") || "0");
+  const platform = (request.headers.get("X-Release-Platform") || "windows").trim().toLowerCase();
+  const arch = (request.headers.get("X-Release-Arch") || "x64").trim().toLowerCase();
+  const kindRaw = (request.headers.get("X-Release-Kind") || "patch").trim().toLowerCase();
+  const kind: "patch" | "installer" = kindRaw === "installer" ? "installer" : "patch";
+  const sha256 = (request.headers.get("X-Release-Sha256") || "").trim().toLowerCase();
+  const notes = decodeBase64Utf8(request.headers.get("X-Release-Notes-B64")).slice(0, 2000);
+  const mandatory = request.headers.get("X-Release-Mandatory") !== "0" ? 1 : 0;
+
+  if (!/^\d+\.\d+\.\d+([-.+][0-9A-Za-z.]+)?$/.test(version)) {
+    return errorJson("INVALID_VERSION", "X-Release-Version must be valid semver (e.g. 0.2.1)", 400);
+  }
+  if (!Number.isInteger(build) || build <= 0) {
+    return errorJson("INVALID_BUILD", "X-Release-Build must be a positive integer", 400);
+  }
+  if (!/^[a-f0-9]{64}$/.test(sha256)) {
+    return errorJson("INVALID_SHA256", "X-Release-Sha256 must be a 64-char lowercase hex SHA-256", 400);
+  }
+  if (!request.body) {
+    return errorJson("EMPTY_BODY", "Release binary body is required", 400);
+  }
+
+  const ext = kind === "installer" ? "exe" : "zip";
+  const r2Key = `deskkite-${platform}-${arch}-${version}-b${build}-${kind}.${ext}`;
+  const putObj = await env.RELEASES_BUCKET.put(r2Key, request.body, {
+    httpMetadata: {
+      contentType: kind === "installer" ? "application/vnd.microsoft.portable-executable" : "application/zip",
+    },
+    customMetadata: {
+      version,
+      build: String(build),
+      sha256,
+      kind,
+    },
+  });
+
+  if (!putObj) {
+    return errorJson("UPLOAD_FAILED", "Failed to store release package in R2", 500);
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  const sizeBytes = putObj.size;
+
+  await env.DB.prepare(
+    `INSERT INTO app_releases (
+       version, build, platform, arch, kind, r2_key, sha256, size_bytes, notes, mandatory, published_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(platform, arch, version, build) DO UPDATE SET
+       kind = excluded.kind,
+       r2_key = excluded.r2_key,
+       sha256 = excluded.sha256,
+       size_bytes = excluded.size_bytes,
+       notes = excluded.notes,
+       mandatory = excluded.mandatory,
+       published_at = excluded.published_at`,
+  )
+    .bind(version, build, platform, arch, kind, r2Key, sha256, sizeBytes, notes, mandatory, now)
+    .run();
+
+  const origin = new URL(request.url).origin;
+  const release: ReleasePayload = {
+    version,
+    build,
+    platform,
+    arch,
+    kind,
+    sha256,
+    size_bytes: sizeBytes,
+    notes,
+    mandatory: mandatory === 1,
+    published_at: now,
+    download_url: `${origin}/api/updates/download/${encodeURIComponent(r2Key)}`,
+  };
+
+  let notifiedOnlineClients = 0;
+  if (env.UPDATE_HUB) {
+    try {
+      const hub = env.UPDATE_HUB.get(env.UPDATE_HUB.idFromName("global"));
+      notifiedOnlineClients = await hub.broadcastRelease(release);
+    } catch (err) {
+      console.error("UpdateHub broadcast error:", err);
+    }
+  }
+
+  return json(
+    {
+      ok: true,
+      release,
+      notified_online_clients: notifiedOnlineClients,
+    },
+    201,
+  );
+}
+
+async function handleAdminOnlineClients(request: Request, env: Env): Promise<Response> {
+  if (!(await verifyUpdateAdminToken(request, env))) {
+    return errorJson("FORBIDDEN", "Invalid or missing X-Update-Admin-Token", 403);
+  }
+  if (!env.UPDATE_HUB) {
+    return json({ ok: true, online_clients: 0 });
+  }
+  const hub = env.UPDATE_HUB.get(env.UPDATE_HUB.idFromName("global"));
+  const online = await hub.getOnlineCount();
+  return json({ ok: true, online_clients: online });
 }
 
 async function handleDeleteDevice(
@@ -1006,6 +1227,24 @@ export default {
           service: "freedesk-api",
           environment: env.ENVIRONMENT ?? "production",
         });
+      }
+
+      // Auto-update distribution & real-time push endpoints
+      if (method === "GET" && path === "/api/updates/latest") {
+        return await handleGetLatestUpdate(request, env);
+      }
+      if (method === "GET" && path === "/api/updates/ws") {
+        return await handleUpdatesWebSocket(request, env);
+      }
+      const downloadMatch = path.match(/^\/api\/updates\/download\/(.+)$/);
+      if (method === "GET" && downloadMatch) {
+        return await handleDownloadRelease(env, decodeURIComponent(downloadMatch[1]));
+      }
+      if (method === "POST" && path === "/api/admin/releases/publish") {
+        return await handleAdminPublishRelease(request, env);
+      }
+      if (method === "GET" && path === "/api/admin/releases/online") {
+        return await handleAdminOnlineClients(request, env);
       }
 
       if (method === "POST" && path === "/api/auth/register") {

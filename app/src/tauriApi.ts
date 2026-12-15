@@ -13,11 +13,14 @@ import type {
   TempPairingDestroyResponse,
   TempPairingJoinResponse,
   TempPairingStatusResponse,
+  UpdateStatus,
 } from "./types";
 
 export const api = {
   getBootstrap: () => invoke<AppBootstrapState>("get_bootstrap"),
   getRuntimeStatus: () => invoke<RuntimeStatus>("get_runtime_status"),
+  getUpdateStatus: () => invoke<UpdateStatus>("get_update_status"),
+  checkUpdateNow: () => invoke<UpdateStatus>("check_update_now"),
   startRemoteControl: (params: {
     targetIp: string;
     targetName: string;
@@ -88,6 +91,7 @@ export const api = {
     invoke<void>("open_control_toolbar", { targetName }),
   openControlledNotice: (controllerName: string) =>
     invoke<void>("open_controlled_notice", { controllerName }),
+  closeControlledNotice: () => invoke<void>("close_controlled_notice"),
   closeCurrentWindow: () => invoke<void>("close_current_window"),
   getInstallLanguage: () => invoke<string | null>("get_install_language"),
   createTempPairing: (hostName: string, preferVirtualDisplay: boolean) =>

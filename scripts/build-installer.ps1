@@ -19,7 +19,10 @@ if (-not (Test-Path $etCore)) {
 }
 
 # 2. Build release freedesk-daemon.exe
-Write-Host "Building release freedesk-daemon.exe..."
+if (-not $env:DESKKITE_BUILD) {
+  $env:DESKKITE_BUILD = (Get-Date -Format "yyMMddHHmm")
+}
+Write-Host "Building release freedesk-daemon.exe (DESKKITE_BUILD=$($env:DESKKITE_BUILD))..."
 Push-Location $root
 try {
   cargo build --release --bin freedesk-daemon
@@ -45,7 +48,19 @@ $stagedEasytier = Join-Path $stagedRuntime "easytier"
 New-Item -ItemType Directory -Path $stagedEasytier -Force | Out-Null
 
 Copy-Item $daemonExe (Join-Path $bundleResDir "freedesk-daemon.exe") -Force
-Copy-Item (Join-Path $easytierSrc "*") $stagedEasytier -Recurse -Force
+# Stage pure-userspace EasyTier runtime files including required Packet.dll (exclude WinDivert64.sys / unused web binaries)
+foreach ($etFile in @("easytier-core.exe", "easytier-cli.exe", "wintun.dll", "Packet.dll")) {
+  $srcFile = Join-Path $easytierSrc $etFile
+  if (-not (Test-Path $srcFile)) {
+    throw "Required EasyTier runtime file missing: $srcFile"
+  }
+  Copy-Item $srcFile (Join-Path $stagedEasytier $etFile) -Force
+}
+
+& (Join-Path $stagedEasytier "easytier-core.exe") --version | Out-Null
+if ($LASTEXITCODE -ne 0) {
+  throw "Staged easytier-core.exe failed load check (exit code $LASTEXITCODE)"
+}
 
 # 4. Build Tauri Windows NSIS single-file installer
 Write-Host "Building Tauri NSIS installer..."

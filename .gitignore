@@ -10,3 +10,4 @@ app/src-tauri/target/
 app/src-tauri/gen/
 app/src-tauri/bundle-resources/
 runtime/
+.release-token.local

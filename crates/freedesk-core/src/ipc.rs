@@ -63,6 +63,20 @@ pub struct RuntimeStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateStatus {
+    pub current_version: String,
+    pub current_build: u64,
+    pub auto_update_enabled: bool,
+    pub push_connected: bool,
+    pub state: String,
+    pub latest_version: Option<String>,
+    pub latest_build: Option<u64>,
+    pub latest_notes: Option<String>,
+    pub last_checked_at: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamConnectResult {
     pub target_ip: String,
     pub stream_port: u16,
@@ -144,6 +158,8 @@ pub enum IpcRequest {
     SetControllingTarget {
         target: Option<String>,
     },
+    GetUpdateStatus,
+    CheckUpdateNow,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,6 +191,9 @@ pub enum IpcResponse {
     },
     QualityRecommendation {
         tier: QualityTier,
+    },
+    UpdateStatus {
+        update: UpdateStatus,
     },
     Ok,
     Error {

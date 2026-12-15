@@ -10,6 +10,7 @@ use freedesk_core::api::{
 };
 use freedesk_core::ipc::{
     DaemonStatus, DisplayReport, IpcRequest, IpcResponse, RuntimeStatus, StreamConnectResult,
+    UpdateStatus,
 };
 use freedesk_core::DEFAULT_API_BASE_URL;
 use serde::Serialize;
@@ -530,6 +531,76 @@ async fn get_runtime_status() -> Result<RuntimeStatus, String> {
 }
 
 #[tauri::command]
+async fn get_update_status() -> Result<UpdateStatus, String> {
+    match pipe_client::send_request(&IpcRequest::GetUpdateStatus).await {
+        Ok(IpcResponse::UpdateStatus { update }) => Ok(update),
+        Ok(IpcResponse::Error { code, message }) if code != "BAD_REQUEST" => Err(message),
+        _ => Ok(UpdateStatus {
+            current_version: env!("CARGO_PKG_VERSION").to_string(),
+            current_build: 0,
+            auto_update_enabled: false,
+            push_connected: false,
+            state: "idle".to_string(),
+            latest_version: None,
+            latest_build: None,
+            latest_notes: None,
+            last_checked_at: None,
+            last_error: None,
+        }),
+    }
+}
+
+#[tauri::command]
+async fn check_update_now(state: State<'_, AppState>) -> Result<UpdateStatus, String> {
+    match pipe_client::send_request(&IpcRequest::CheckUpdateNow).await {
+        Ok(IpcResponse::UpdateStatus { update }) => return Ok(update),
+        Ok(IpcResponse::Error { code, message }) if code != "BAD_REQUEST" => return Err(message),
+        _ => {}
+    }
+
+    match state.api.fetch_latest_release("windows", "x64").await {
+        Ok(Some(rel)) => Ok(UpdateStatus {
+            current_version: env!("CARGO_PKG_VERSION").to_string(),
+            current_build: 0,
+            auto_update_enabled: false,
+            push_connected: false,
+            state: if rel.version == env!("CARGO_PKG_VERSION") {
+                "up_to_date".to_string()
+            } else {
+                "available_manual".to_string()
+            },
+            latest_version: Some(rel.version),
+            latest_build: Some(rel.build),
+            latest_notes: if rel.notes.trim().is_empty() {
+                None
+            } else {
+                Some(rel.notes)
+            },
+            last_checked_at: Some(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0),
+            ),
+            last_error: None,
+        }),
+        Ok(None) => Ok(UpdateStatus {
+            current_version: env!("CARGO_PKG_VERSION").to_string(),
+            current_build: 0,
+            auto_update_enabled: false,
+            push_connected: false,
+            state: "up_to_date".to_string(),
+            latest_version: None,
+            latest_build: None,
+            latest_notes: None,
+            last_checked_at: None,
+            last_error: None,
+        }),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[tauri::command]
 async fn start_remote_control(
     target_ip: String,
     target_name: String,
@@ -572,8 +643,25 @@ async fn start_remote_control(
     }
 
     let (peers, controlled_by) = match pipe_client::send_request(&IpcRequest::GetStatus).await {
-        Ok(IpcResponse::Status { status }) => (status.mesh_peers, status.active_controlled_by),
-        _ => (Vec::new(), None),
+        Ok(IpcResponse::Status { status }) => {
+            if status.virtual_ip.is_none() && target_ip != "127.0.0.1" {
+                return Err(
+                    "本机虚拟局域网 (EasyTier) 尚未就绪，请等待 3 秒并刷新设备列表后再试"
+                        .to_string(),
+                );
+            }
+            (status.mesh_peers, status.active_controlled_by)
+        }
+        Ok(_) => (Vec::new(), None),
+        Err(_) => {
+            if target_ip != "127.0.0.1" {
+                return Err(
+                    "本机 FreeDeskService 守护服务未运行，无法接入虚拟局域网 (10.144.x.x)。请启动 FreeDeskService 系统服务或重新安装 FreeDesk 后重试"
+                        .to_string(),
+                );
+            }
+            (Vec::new(), None)
+        }
     };
     if let Some(name) = controlled_by {
         return Err(format!(
@@ -617,6 +705,9 @@ async fn open_remote_viewer(
     }
     if let Some(prev) = app.get_webview_window("viewer") {
         let _ = prev.close();
+    }
+    if let Some(notice) = app.get_webview_window("controlled-notice") {
+        let _ = notice.close();
     }
     let controller = local_hostname();
     let url = format!(
@@ -919,10 +1010,17 @@ async fn open_control_toolbar(app: AppHandle, target_name: String) -> Result<(),
 
 #[tauri::command]
 async fn open_controlled_notice(app: AppHandle, controller_name: String) -> Result<(), String> {
+    if let Ok(IpcResponse::Status { status }) = pipe_client::send_request(&IpcRequest::GetStatus).await
+    {
+        if status.active_controlling.is_some() {
+            if let Some(win) = app.get_webview_window("controlled-notice") {
+                let _ = win.close();
+            }
+            return Ok(());
+        }
+    }
     if let Some(win) = app.get_webview_window("controlled-notice") {
-        let _ = win.show();
-        let _ = win.set_focus();
-        return Ok(());
+        let _ = win.close();
     }
     let url = format!(
         "index.html#controlled-notice?controller={}",
@@ -930,13 +1028,21 @@ async fn open_controlled_notice(app: AppHandle, controller_name: String) -> Resu
     );
     WebviewWindowBuilder::new(&app, "controlled-notice", WebviewUrl::App(url.into()))
         .title("DeskKite 被控提示")
-        .inner_size(400.0, 46.0)
+        .inner_size(480.0, 46.0)
         .decorations(false)
         .always_on_top(true)
         .resizable(false)
         .skip_taskbar(true)
         .build()
         .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn close_controlled_notice(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("controlled-notice") {
+        let _ = win.close();
+    }
     Ok(())
 }
 
@@ -964,11 +1070,123 @@ fn get_install_language() -> Option<String> {
     Some(mapped.to_string())
 }
 
+#[cfg(windows)]
+mod single_instance {
+    use std::ffi::c_void;
+    use std::ptr::null_mut;
+
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    const INFINITE: u32 = 0xFFFF_FFFF;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(attrs: *mut c_void, initial_owner: i32, name: *const u16) -> *mut c_void;
+        fn CreateEventW(
+            attrs: *mut c_void,
+            manual_reset: i32,
+            initial_state: i32,
+            name: *const u16,
+        ) -> *mut c_void;
+        fn SetEvent(handle: *mut c_void) -> i32;
+        fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
+        fn GetLastError() -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub struct SingleInstanceGuard {
+        mutex: *mut c_void,
+        event: *mut c_void,
+    }
+
+    unsafe impl Send for SingleInstanceGuard {}
+    unsafe impl Sync for SingleInstanceGuard {}
+
+    impl SingleInstanceGuard {
+        pub fn event_raw(&self) -> usize {
+            self.event as usize
+        }
+    }
+
+    impl Drop for SingleInstanceGuard {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.event.is_null() {
+                    CloseHandle(self.event);
+                }
+                if !self.mutex.is_null() {
+                    CloseHandle(self.mutex);
+                }
+            }
+        }
+    }
+
+    /// Acquires a per-user Windows named mutex. Returns `None` if another DeskKite UI instance
+    /// is already running (after signaling it to restore and focus its main window).
+    pub fn acquire_or_signal_existing() -> Option<SingleInstanceGuard> {
+        let mutex_name = to_wide("Local\\DeskKite_SingleInstance_Mutex_v1");
+        let event_name = to_wide("Local\\DeskKite_Activate_Event_v1");
+        unsafe {
+            let mutex = CreateMutexW(null_mut(), 0, mutex_name.as_ptr());
+            let already_exists = GetLastError() == ERROR_ALREADY_EXISTS;
+            let event = CreateEventW(null_mut(), 0, 0, event_name.as_ptr());
+
+            if already_exists {
+                if !event.is_null() {
+                    let _ = SetEvent(event);
+                    CloseHandle(event);
+                }
+                if !mutex.is_null() {
+                    CloseHandle(mutex);
+                }
+                return None;
+            }
+            Some(SingleInstanceGuard { mutex, event })
+        }
+    }
+
+    pub fn spawn_activation_listener(event_raw: usize, on_activate: impl Fn() + Send + 'static) {
+        if event_raw == 0 {
+            return;
+        }
+        std::thread::spawn(move || loop {
+            let res = unsafe { WaitForSingleObject(event_raw as *mut c_void, INFINITE) };
+            if res != 0 {
+                break;
+            }
+            on_activate();
+        });
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    let single_instance_guard = match single_instance::acquire_or_signal_existing() {
+        Some(g) => g,
+        None => std::process::exit(0),
+    };
+    #[cfg(windows)]
+    let activate_event_raw = single_instance_guard.event_raw();
+
     tauri::Builder::default()
         .manage(AppState::new())
-        .setup(|app| {
+        .setup(move |app| {
+            #[cfg(windows)]
+            {
+                let handle = app.handle().clone();
+                single_instance::spawn_activation_listener(activate_event_raw, move || {
+                    if let Some(w) = handle.get_webview_window("main") {
+                        let _ = w.unminimize();
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    }
+                });
+            }
+
             let show_item = MenuItem::with_id(app, "show", "打开 DeskKite", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
@@ -979,6 +1197,7 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.unminimize();
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
@@ -996,6 +1215,7 @@ pub fn run() {
                     } = event
                     {
                         if let Some(w) = tray.app_handle().get_webview_window("main") {
+                            let _ = w.unminimize();
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
@@ -1006,6 +1226,12 @@ pub fn run() {
                 tray_builder = tray_builder.icon(icon);
             }
             let _tray = tray_builder.build(app)?;
+
+            if std::env::args().any(|a| a == "--tray") {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1031,6 +1257,8 @@ pub fn run() {
             set_prefer_virtual_display,
             get_display_status,
             get_runtime_status,
+            get_update_status,
+            check_update_now,
             start_remote_control,
             open_remote_viewer,
             fit_viewer_window,
@@ -1043,9 +1271,13 @@ pub fn run() {
             get_active_temp_pairing,
             open_control_toolbar,
             open_controlled_notice,
+            close_controlled_notice,
             close_current_window,
             get_install_language,
         ])
         .run(tauri::generate_context!())
         .expect("error while running DeskKite application");
+
+    #[cfg(windows)]
+    drop(single_instance_guard);
 }

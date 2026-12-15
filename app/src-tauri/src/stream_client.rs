@@ -125,6 +125,7 @@ fn resolve_tier_for_mode(mode: &str, ctrl: &AdaptiveQualityController) -> Qualit
 
 pub async fn probe_remote_bandwidth(target_ip: &str, port: u16) -> Result<ProbeMetrics, String> {
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
         .map_err(|e| e.to_string())?;
@@ -175,6 +176,7 @@ pub async fn fetch_host_capabilities(
     mesh_secret: &str,
 ) -> Result<HostCapabilities, String> {
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(4))
         .build()
         .map_err(|e| e.to_string())?;

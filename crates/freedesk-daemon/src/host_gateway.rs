@@ -44,6 +44,7 @@ struct VerifySecretBody {
 pub struct CaptureHealth {
     pub online: bool,
     pub encoder: Option<String>,
+    pub streaming: bool,
 }
 
 pub fn gateway_port() -> u16 {
@@ -67,12 +68,14 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 pub async fn probe_capture_health() -> CaptureHealth {
     let port = stream_control_port();
     let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_millis(800))
         .build()
     else {
         return CaptureHealth {
             online: false,
             encoder: None,
+            streaming: false,
         };
     };
 
@@ -84,6 +87,7 @@ pub async fn probe_capture_health() -> CaptureHealth {
         return CaptureHealth {
             online: false,
             encoder: None,
+            streaming: false,
         };
     };
 
@@ -91,24 +95,30 @@ pub async fn probe_capture_health() -> CaptureHealth {
         return CaptureHealth {
             online: false,
             encoder: None,
+            streaming: false,
         };
     }
 
-    let encoder = res
-        .json::<serde_json::Value>()
-        .await
-        .ok()
+    let parsed = res.json::<serde_json::Value>().await.ok();
+    let encoder = parsed
+        .as_ref()
         .and_then(|v| v.get("encoder").and_then(|s| s.as_str()).map(ToString::to_string));
+    let streaming = parsed
+        .as_ref()
+        .and_then(|v| v.get("streaming").and_then(|b| b.as_bool()))
+        .unwrap_or(false);
 
     CaptureHealth {
         online: true,
         encoder,
+        streaming,
     }
 }
 
 pub async fn disconnect_capture_agent() {
     let port = stream_control_port();
     if let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_millis(800))
         .build()
     {
@@ -337,6 +347,7 @@ async fn handle_connection(
         {
             let mut guard = state.write().await;
             guard.active_controlled_by = Some(controller);
+            guard.controlled_since = Some(Instant::now());
         }
         return write_http_json(&mut stream, 200, "OK", &serde_json::json!({ "ok": true })).await;
     }
@@ -344,6 +355,7 @@ async fn handle_connection(
     if is_loopback && method == "POST" && path == "/internal/session-ended" {
         let mut guard = state.write().await;
         guard.active_controlled_by = None;
+        guard.controlled_since = None;
         return write_http_json(&mut stream, 200, "OK", &serde_json::json!({ "ok": true })).await;
     }
 
@@ -409,6 +421,7 @@ async fn handle_connection(
         {
             let mut guard = state.write().await;
             guard.active_controlled_by = Some(controller_name);
+            guard.controlled_since = Some(Instant::now());
         }
         return write_http_json(&mut stream, 200, "OK", &serde_json::json!({ "ok": true })).await;
     }
@@ -417,6 +430,7 @@ async fn handle_connection(
         {
             let mut guard = state.write().await;
             guard.active_controlled_by = None;
+            guard.controlled_since = None;
         }
         disconnect_capture_agent().await;
         return write_http_json(&mut stream, 200, "OK", &serde_json::json!({ "ok": true })).await;
@@ -444,6 +458,7 @@ mod tests {
             access_token: None,
             virtual_ip: None,
             active_controlled_by: None,
+            controlled_since: None,
             active_controlling: None,
             mesh_peers: Vec::new(),
             active_mesh_secret: Some("mesh-secret-xyz".to_string()),

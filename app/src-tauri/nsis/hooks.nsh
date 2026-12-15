@@ -1,4 +1,5 @@
 !macro NSIS_HOOK_PREINSTALL
+  nsExec::ExecToLog 'taskkill /F /IM DeskKite.exe'
   nsExec::ExecToLog 'sc.exe stop FreeDeskService'
   nsExec::ExecToLog 'taskkill /F /IM freedesk-daemon.exe'
   nsExec::ExecToLog 'taskkill /F /IM easytier-core.exe'
@@ -13,6 +14,7 @@
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  nsExec::ExecToLog 'taskkill /F /IM DeskKite.exe'
   nsExec::ExecToLog '"$INSTDIR\freedesk-daemon.exe" --uninstall-service'
   Delete "$INSTDIR\install-lang.txt"
   Sleep 800

@@ -22,7 +22,22 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, OpenInputDesktop, SetThreadDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, SetProcessDPIAware, SM_CXSCREEN, SM_CYSCREEN,
+};
+
+/// Ensures physical pixel metrics and GDI fallback capture respect true monitor resolution
+/// on 125%/150%+ DPI-scaled displays.
+pub fn enable_per_monitor_dpi_awareness() {
+    unsafe {
+        if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_err() {
+            let _ = SetProcessDPIAware();
+        }
+    }
+}
 
 const DESKTOP_READOBJECTS_FLAG: u32 = 0x0001;
 const DESKTOP_SWITCHDESKTOP_FLAG: u32 = 0x0100;
@@ -43,6 +58,21 @@ fn attach_to_input_desktop() {
     }
 }
 
+/// Physical pixel rectangle of a display or virtual desktop in Windows virtual-screen coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CaptureRect {
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl CaptureRect {
+    pub fn is_valid(self) -> bool {
+        self.width > 0 && self.height > 0
+    }
+}
+
 pub struct DesktopCapturer {
     device: Option<ID3D11Device>,
     context: Option<ID3D11DeviceContext>,
@@ -50,6 +80,10 @@ pub struct DesktopCapturer {
     staging: Option<ID3D11Texture2D>,
     dxgi_width: u32,
     dxgi_height: u32,
+    desktop_left: i32,
+    desktop_top: i32,
+    desktop_width: i32,
+    desktop_height: i32,
     width: u32,
     height: u32,
     has_valid_frame: bool,
@@ -73,6 +107,10 @@ impl DesktopCapturer {
             staging: None,
             dxgi_width: 0,
             dxgi_height: 0,
+            desktop_left: 0,
+            desktop_top: 0,
+            desktop_width: 0,
+            desktop_height: 0,
             width: 0,
             height: 0,
             has_valid_frame: false,
@@ -90,6 +128,25 @@ impl DesktopCapturer {
         } else {
             let (w, h) = query_primary_screen_size();
             (w.max(640) as u32, h.max(360) as u32)
+        }
+    }
+
+    pub fn desktop_rect(&self) -> CaptureRect {
+        if self.desktop_width > 0 && self.desktop_height > 0 {
+            CaptureRect {
+                left: self.desktop_left,
+                top: self.desktop_top,
+                width: self.desktop_width,
+                height: self.desktop_height,
+            }
+        } else {
+            let (w, h) = query_primary_screen_size();
+            CaptureRect {
+                left: 0,
+                top: 0,
+                width: w.max(0),
+                height: h.max(0),
+            }
         }
     }
 
@@ -127,9 +184,37 @@ impl DesktopCapturer {
             let adapter = dxgi_device
                 .GetAdapter()
                 .map_err(|e| format!("GetAdapter: {e}"))?;
-            let output = adapter
-                .EnumOutputs(0)
-                .map_err(|e| format!("EnumOutputs(0): {e}"))?;
+
+            // Prefer the primary desktop output (DesktopCoordinates origin at 0,0) on multi-monitor setups,
+            // falling back to the first attached output if none starts at (0,0).
+            let mut chosen_output = None;
+            let mut chosen_rect = RECT::default();
+            let mut idx = 0u32;
+            while let Ok(candidate) = adapter.EnumOutputs(idx) {
+                idx += 1;
+                if let Ok(out_desc) = candidate.GetDesc() {
+                    if !out_desc.AttachedToDesktop.as_bool() {
+                        continue;
+                    }
+                    let rc = out_desc.DesktopCoordinates;
+                    let is_primary = rc.left == 0 && rc.top == 0;
+                    if chosen_output.is_none() || is_primary {
+                        chosen_rect = rc;
+                        chosen_output = Some(candidate);
+                        if is_primary {
+                            break;
+                        }
+                    }
+                } else if chosen_output.is_none() {
+                    chosen_output = Some(candidate);
+                }
+            }
+            let output = match chosen_output {
+                Some(o) => o,
+                None => adapter
+                    .EnumOutputs(0)
+                    .map_err(|e| format!("EnumOutputs(0): {e}"))?,
+            };
             let output1: IDXGIOutput1 = output
                 .cast()
                 .map_err(|e| format!("cast IDXGIOutput1: {e}"))?;
@@ -141,6 +226,8 @@ impl DesktopCapturer {
             let desc = duplication.GetDesc();
             let width = desc.ModeDesc.Width;
             let height = desc.ModeDesc.Height;
+            let rect_w = chosen_rect.right - chosen_rect.left;
+            let rect_h = chosen_rect.bottom - chosen_rect.top;
 
             let tex_desc = D3D11_TEXTURE2D_DESC {
                 Width: width,
@@ -169,6 +256,17 @@ impl DesktopCapturer {
             self.staging = staging;
             self.dxgi_width = width;
             self.dxgi_height = height;
+            if rect_w > 0 && rect_h > 0 {
+                self.desktop_left = chosen_rect.left;
+                self.desktop_top = chosen_rect.top;
+                self.desktop_width = rect_w;
+                self.desktop_height = rect_h;
+            } else {
+                self.desktop_left = 0;
+                self.desktop_top = 0;
+                self.desktop_width = width as i32;
+                self.desktop_height = height as i32;
+            }
             self.width = width;
             self.height = height;
             self.has_valid_frame = false;
@@ -404,6 +502,10 @@ impl DesktopCapturer {
         }
 
         let _ = RECT::default();
+        self.desktop_left = 0;
+        self.desktop_top = 0;
+        self.desktop_width = w;
+        self.desktop_height = h;
         self.width = wu;
         self.height = hu;
         self.buf = tmp_buf;
@@ -652,5 +754,52 @@ mod tests {
         bgra_to_nv12_scaled(&checker, 4, 2, 2, 2, &mut nv12);
         assert_eq!(nv12.len(), 6);
         assert!(nv12[0] > 110 && nv12[0] < 140);
+    }
+
+    #[test]
+    fn bgra_to_nv12_preserves_all_four_quadrants_1to1_and_downscaled() {
+        let sw = 16usize;
+        let sh = 8usize;
+        let mut bgra = vec![0u8; sw * sh * 4];
+        for y in 0..sh {
+            for x in 0..sw {
+                // Distinct intensities per quadrant: TL=240, TR=170, BL=95, BR=20
+                let v = match (y < sh / 2, x < sw / 2) {
+                    (true, true) => 240u8,
+                    (true, false) => 170u8,
+                    (false, true) => 95u8,
+                    (false, false) => 20u8,
+                };
+                let idx = (y * sw + x) * 4;
+                bgra[idx] = v;
+                bgra[idx + 1] = v;
+                bgra[idx + 2] = v;
+                bgra[idx + 3] = 255;
+            }
+        }
+
+        // 1:1 path
+        let mut nv12_1to1 = Vec::new();
+        bgra_to_nv12_scaled(&bgra, sw as u32, sh as u32, sw as u32, sh as u32, &mut nv12_1to1);
+        assert_eq!(nv12_1to1.len(), sw * sh * 3 / 2);
+        let y_tl_1 = nv12_1to1[1 * sw + 2];
+        let y_tr_1 = nv12_1to1[1 * sw + (sw - 2)];
+        let y_bl_1 = nv12_1to1[(sh - 2) * sw + 2];
+        let y_br_1 = nv12_1to1[(sh - 2) * sw + (sw - 2)];
+        assert!(y_tl_1 > y_tr_1 && y_tr_1 > y_bl_1 && y_bl_1 > y_br_1);
+        assert!(y_tr_1 > 140 && y_bl_1 > 80 && y_br_1 < 45);
+
+        // Downscaled path (simulates 2K -> 1K downscale)
+        let dw = 12usize;
+        let dh = 6usize;
+        let mut nv12_scaled = Vec::new();
+        bgra_to_nv12_scaled(&bgra, sw as u32, sh as u32, dw as u32, dh as u32, &mut nv12_scaled);
+        assert_eq!(nv12_scaled.len(), dw * dh * 3 / 2);
+        let y_tl_s = nv12_scaled[0 * dw + 1];
+        let y_tr_s = nv12_scaled[0 * dw + (dw - 2)];
+        let y_bl_s = nv12_scaled[(dh - 1) * dw + 1];
+        let y_br_s = nv12_scaled[(dh - 1) * dw + (dw - 2)];
+        assert!(y_tl_s > y_tr_s && y_tr_s > y_bl_s && y_bl_s > y_br_s);
+        assert!(y_tr_s > 140 && y_bl_s > 80 && y_br_s < 45);
     }
 }

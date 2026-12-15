@@ -165,6 +165,19 @@ export interface RuntimeStatus {
   easytier_error: string | null;
 }
 
+export interface UpdateStatus {
+  current_version: string;
+  current_build: number;
+  auto_update_enabled: boolean;
+  push_connected: boolean;
+  state: string;
+  latest_version: string | null;
+  latest_build: number | null;
+  latest_notes: string | null;
+  last_checked_at: number | null;
+  last_error: string | null;
+}
+
 export interface StreamConnectResult {
   target_ip: string;
   stream_port: number;

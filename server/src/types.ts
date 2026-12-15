@@ -1,9 +1,43 @@
+import type { UpdateHub } from "./update_hub";
+
 export interface Env {
   DB: D1Database;
+  RELEASES_BUCKET?: R2Bucket;
+  UPDATE_HUB?: DurableObjectNamespace<UpdateHub>;
   JWT_SECRET: string;
+  UPDATE_ADMIN_TOKEN?: string;
   ENVIRONMENT?: string;
   RESEND_API_KEY?: string;
   MAIL_FROM?: string;
+}
+
+export interface AppReleaseRow {
+  id: number;
+  version: string;
+  build: number;
+  platform: string;
+  arch: string;
+  kind: "patch" | "installer";
+  r2_key: string;
+  sha256: string;
+  size_bytes: number;
+  notes: string;
+  mandatory: number;
+  published_at: number;
+}
+
+export interface ReleasePayload {
+  version: string;
+  build: number;
+  platform: string;
+  arch: string;
+  kind: "patch" | "installer";
+  sha256: string;
+  size_bytes: number;
+  notes: string;
+  mandatory: boolean;
+  published_at: number;
+  download_url: string;
 }
 
 export interface UserRow {

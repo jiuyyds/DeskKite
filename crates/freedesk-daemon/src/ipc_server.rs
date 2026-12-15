@@ -1,6 +1,7 @@
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::Arc;
+use std::time::Instant;
 
 use freedesk_core::api::{ApiClient, AuthSessionResponse, PatchDeviceRequest, RegisterDeviceRequest};
 use freedesk_core::ipc::{
@@ -25,6 +26,7 @@ use crate::easytier::{derive_deterministic_ipv4, EasyTierManager};
 use crate::host_gateway::{disconnect_capture_agent, probe_capture_health};
 use crate::power::set_keep_awake;
 use crate::runtime_paths::RuntimePaths;
+use crate::updater::UpdaterController;
 
 const DEFAULT_PUBLIC_NODES: &[&str] = &[
     "tcp://183.230.36.171:11010",
@@ -42,6 +44,7 @@ pub struct DaemonState {
     pub access_token: Option<String>,
     pub virtual_ip: Option<String>,
     pub active_controlled_by: Option<String>,
+    pub controlled_since: Option<Instant>,
     pub active_controlling: Option<String>,
     pub mesh_peers: Vec<MeshPeerStatus>,
     pub active_mesh_secret: Option<String>,
@@ -88,6 +91,7 @@ pub struct DaemonContext {
     pub easy: Arc<Mutex<EasyTierManager>>,
     pub paths: RuntimePaths,
     pub is_service_mode: bool,
+    pub updater: UpdaterController,
 }
 
 pub async fn start_account_mesh_if_possible(ctx: &DaemonContext) {
@@ -510,6 +514,9 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             guard.virtual_ip = None;
             guard.mesh_peers.clear();
             guard.active_mesh_secret = None;
+            guard.active_controlled_by = None;
+            guard.controlled_since = None;
+            guard.active_controlling = None;
             IpcResponse::Ok
         }
         IpcRequest::ListDevices => {
@@ -659,15 +666,37 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             disconnect_capture_agent().await;
             let mut guard = ctx.state.write().await;
             guard.active_controlled_by = None;
+            guard.controlled_since = None;
             IpcResponse::Ok
         }
         IpcRequest::SetControllingTarget { target } => {
-            let mut guard = ctx.state.write().await;
-            guard.active_controlling = target
+            let next = target
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
+            if next.is_some() {
+                let stale = {
+                    let guard = ctx.state.read().await;
+                    guard.active_controlled_by.is_some()
+                };
+                if stale {
+                    let health = probe_capture_health().await;
+                    if !health.online || !health.streaming {
+                        let mut guard = ctx.state.write().await;
+                        guard.active_controlled_by = None;
+                        guard.controlled_since = None;
+                    }
+                }
+            }
+            let mut guard = ctx.state.write().await;
+            guard.active_controlling = next;
             IpcResponse::Ok
         }
+        IpcRequest::GetUpdateStatus => IpcResponse::UpdateStatus {
+            update: ctx.updater.status().await,
+        },
+        IpcRequest::CheckUpdateNow => IpcResponse::UpdateStatus {
+            update: ctx.updater.check_now().await,
+        },
     }
 }
 

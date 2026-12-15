@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Maximize2, Minimize2, Monitor, Power, ShieldAlert, Sparkles } from "lucide-react";
+import { Activity, Gamepad2, Maximize2, Minimize2, Monitor, Power, ShieldAlert, Sparkles } from "lucide-react";
 import { useI18n } from "../i18n";
 import { api } from "../tauriApi";
 import type { QualityMode } from "../types";
@@ -17,15 +17,11 @@ const QUALITY_PRESETS: Record<
 };
 
 const CAS_VERTEX_SHADER = `#version 300 es
+layout(location = 0) in vec2 a_pos;
 out vec2 v_uv;
 void main() {
-  vec2 pos;
-  if (gl_VertexID == 0) pos = vec2(-1.0, -1.0);
-  else if (gl_VertexID == 1) pos = vec2(1.0, -1.0);
-  else if (gl_VertexID == 2) pos = vec2(-1.0, 1.0);
-  else pos = vec2(1.0, 1.0);
-  v_uv = vec2(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5);
-  gl_Position = vec4(pos, 0.0, 1.0);
+  v_uv = vec2(a_pos.x * 0.5 + 0.5, 0.5 - a_pos.y * 0.5);
+  gl_Position = vec4(a_pos, 0.0, 1.0);
 }`;
 
 const CAS_FRAGMENT_SHADER = `#version 300 es
@@ -72,9 +68,11 @@ class WebGlCasRenderer {
   private program: WebGLProgram;
   private texture: WebGLTexture;
   private vao: WebGLVertexArrayObject;
+  private vbo: WebGLBuffer;
   private uTexSizeLoc: WebGLUniformLocation | null;
   private uSharpnessLoc: WebGLUniformLocation | null;
   private hasFrame = false;
+  private verifiedUpload = false;
   private texWidth = 0;
   private texHeight = 0;
 
@@ -83,11 +81,13 @@ class WebGlCasRenderer {
     program: WebGLProgram,
     texture: WebGLTexture,
     vao: WebGLVertexArrayObject,
+    vbo: WebGLBuffer,
   ) {
     this.gl = gl;
     this.program = program;
     this.texture = texture;
     this.vao = vao;
+    this.vbo = vbo;
     this.uTexSizeLoc = gl.getUniformLocation(program, "u_texSize");
     this.uSharpnessLoc = gl.getUniformLocation(program, "u_sharpness");
   }
@@ -98,7 +98,7 @@ class WebGlCasRenderer {
       antialias: false,
       depth: false,
       stencil: false,
-      desynchronized: true,
+      preserveDrawingBuffer: false,
       powerPreference: "high-performance",
     });
     if (!gl) return null;
@@ -129,52 +129,93 @@ class WebGlCasRenderer {
 
     const texture = gl.createTexture();
     const vao = gl.createVertexArray();
-    if (!texture || !vao) {
+    const vbo = gl.createBuffer();
+    if (!texture || !vao || !vbo) {
       if (texture) gl.deleteTexture(texture);
       if (vao) gl.deleteVertexArray(vao);
+      if (vbo) gl.deleteBuffer(vbo);
       gl.deleteProgram(program);
       return null;
     }
 
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+
+    gl.useProgram(program);
+    const uTexLoc = gl.getUniformLocation(program, "u_tex");
+    if (uTexLoc) {
+      gl.uniform1i(uTexLoc, 0);
+    }
+
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
-    return new WebGlCasRenderer(gl, program, texture, vao);
+    return new WebGlCasRenderer(gl, program, texture, vao, vbo);
   }
 
-  renderFrame(frame: VideoFrame, canvasW: number, canvasH: number, sharpness: number) {
+  isLost(): boolean {
+    return this.gl.isContextLost();
+  }
+
+  renderFrame(frame: VideoFrame, sharpness: number): boolean {
     const gl = this.gl;
+    if (gl.isContextLost()) {
+      return false;
+    }
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
+    if (!this.verifiedUpload) {
+      if (gl.getError() !== gl.NO_ERROR) {
+        return false;
+      }
+      this.verifiedUpload = true;
+    }
     this.texWidth = frame.displayWidth;
     this.texHeight = frame.displayHeight;
     this.hasFrame = true;
-    this.redraw(canvasW, canvasH, sharpness);
+    this.redraw(sharpness);
+    return true;
   }
 
-  redraw(canvasW: number, canvasH: number, sharpness: number) {
-    if (!this.hasFrame || canvasW <= 0 || canvasH <= 0 || this.texWidth <= 0 || this.texHeight <= 0) {
+  redraw(sharpness: number) {
+    const gl = this.gl;
+    const bufW = gl.drawingBufferWidth;
+    const bufH = gl.drawingBufferHeight;
+    if (!this.hasFrame || gl.isContextLost() || bufW <= 0 || bufH <= 0 || this.texWidth <= 0 || this.texHeight <= 0) {
       return;
     }
-    const gl = this.gl;
     const videoAspect = this.texWidth / this.texHeight;
-    const canvasAspect = canvasW / canvasH;
-    let vpW = canvasW;
-    let vpH = canvasH;
+    const canvasAspect = bufW / bufH;
+    let vpW = bufW;
+    let vpH = bufH;
     let vpX = 0;
     let vpY = 0;
     if (canvasAspect > videoAspect) {
-      vpW = Math.max(1, Math.round(canvasH * videoAspect));
-      vpX = Math.floor((canvasW - vpW) / 2);
+      vpW = Math.max(1, Math.round(bufH * videoAspect));
+      vpX = Math.floor((bufW - vpW) / 2);
     } else {
-      vpH = Math.max(1, Math.round(canvasW / videoAspect));
-      vpY = Math.floor((canvasH - vpH) / 2);
+      vpH = Math.max(1, Math.round(bufW / videoAspect));
+      vpY = Math.floor((bufH - vpH) / 2);
     }
 
-    gl.viewport(0, 0, canvasW, canvasH);
+    gl.viewport(0, 0, bufW, bufH);
     gl.clearColor(2 / 255, 6 / 255, 23 / 255, 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
@@ -196,6 +237,7 @@ class WebGlCasRenderer {
     const gl = this.gl;
     gl.deleteTexture(this.texture);
     gl.deleteVertexArray(this.vao);
+    gl.deleteBuffer(this.vbo);
     gl.deleteProgram(this.program);
   }
 }
@@ -315,6 +357,29 @@ function sendKeyPacket(ws: WebSocket, vk: number, down: boolean, extended: boole
   ws.send(buf);
 }
 
+function sendMouseMoveRelativePacket(ws: WebSocket, dx: number, dy: number) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  const cdx = Math.max(-32767, Math.min(32767, Math.round(dx)));
+  const cdy = Math.max(-32767, Math.min(32767, Math.round(dy)));
+  if (cdx === 0 && cdy === 0) return;
+  const buf = new ArrayBuffer(5);
+  const view = new DataView(buf);
+  view.setUint8(0, 0x14);
+  view.setInt16(1, cdx, true);
+  view.setInt16(3, cdy, true);
+  ws.send(buf);
+}
+
+function sendMouseButtonRelativePacket(ws: WebSocket, button: number, down: boolean) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  const buf = new ArrayBuffer(3);
+  const view = new DataView(buf);
+  view.setUint8(0, 0x15);
+  view.setUint8(1, button);
+  view.setUint8(2, down ? 1 : 0);
+  ws.send(buf);
+}
+
 export function RemoteViewer() {
   const { t } = useI18n();
   const params = new URLSearchParams(window.location.hash.split("?")[1] ?? "");
@@ -331,8 +396,10 @@ export function RemoteViewer() {
   const measuredMbps = params.get("mbps") || "-";
   const measuredRtt = params.get("rtt") || "-";
 
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const glRendererRef = useRef<WebGlCasRenderer | null>(null);
+  const syncPhysicalCanvasRef = useRef<(() => void) | null>(null);
   const canvasPhysSizeRef = useRef<{ width: number; height: number }>({
     width: initWidth > 0 ? initWidth : 1920,
     height: initHeight > 0 ? initHeight : 1080,
@@ -348,6 +415,7 @@ export function RemoteViewer() {
 
   const [qualityMode, setQualityMode] = useState<QualityMode>(initMode);
   const [sharpnessMode, setSharpnessMode] = useState<SharpnessMode>("auto");
+  const [use2dFallback, setUse2dFallback] = useState(false);
   const sharpnessModeRef = useRef<SharpnessMode>("auto");
   const [hostSrcSize, setHostSrcSize] = useState<{ width: number; height: number } | null>(null);
   const [selectedRes, setSelectedRes] = useState<string>(
@@ -367,40 +435,63 @@ export function RemoteViewer() {
   const [liveFps, setLiveFps] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [topbarHovered, setTopbarHovered] = useState(false);
+  const [gameMode, setGameMode] = useState(false);
+  const [showGameHint, setShowGameHint] = useState(false);
+  const gameHintTimerRef = useRef<number | null>(null);
 
   sharpnessModeRef.current = sharpnessMode;
+
+  function syncCanvasToStage(canvas: HTMLCanvasElement): { width: number; height: number } | null {
+    const target = stageRef.current ?? canvas;
+    const rect = target.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const dpr = window.devicePixelRatio || 1;
+    const physW = Math.max(1, Math.round(rect.width * dpr));
+    const physH = Math.max(1, Math.round(rect.height * dpr));
+    canvasPhysSizeRef.current = { width: physW, height: physH };
+    if (glRendererRef.current && (canvas.width !== physW || canvas.height !== physH)) {
+      canvas.width = physW;
+      canvas.height = physH;
+    }
+    return { width: physW, height: physH };
+  }
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const renderer = WebGlCasRenderer.tryCreate(canvas);
     glRendererRef.current = renderer;
+    setUse2dFallback(!renderer);
 
     const syncPhysicalCanvas = () => {
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const dpr = window.devicePixelRatio || 1;
-      const physW = Math.max(1, Math.round(rect.width * dpr));
-      const physH = Math.max(1, Math.round(rect.height * dpr));
-      canvasPhysSizeRef.current = { width: physW, height: physH };
-      if (glRendererRef.current) {
-        if (canvas.width !== physW || canvas.height !== physH) {
-          canvas.width = physW;
-          canvas.height = physH;
-        }
+      const phys = syncCanvasToStage(canvas);
+      if (!phys) return;
+      if (glRendererRef.current && !glRendererRef.current.isLost()) {
         const eff = computeEffectiveSharpness(
           sharpnessModeRef.current,
           currentStreamSizeRef.current.width,
-          physW,
+          phys.width,
         );
-        glRendererRef.current.redraw(physW, physH, eff);
+        glRendererRef.current.redraw(eff);
       }
+    };
+    syncPhysicalCanvasRef.current = syncPhysicalCanvas;
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      glRendererRef.current?.dispose();
+      glRendererRef.current = null;
+      setUse2dFallback(true);
     };
 
     syncPhysicalCanvas();
     const ro = new ResizeObserver(syncPhysicalCanvas);
+    if (stageRef.current) {
+      ro.observe(stageRef.current);
+    }
     ro.observe(canvas);
     window.addEventListener("resize", syncPhysicalCanvas);
+    canvas.addEventListener("webglcontextlost", onContextLost);
 
     // Re-sync physical canvas & CAS sharpness when dragging across monitors with different DPI scaling
     let dprMql: MediaQueryList | null = null;
@@ -418,8 +509,10 @@ export function RemoteViewer() {
     bindDprWatcher();
 
     return () => {
+      syncPhysicalCanvasRef.current = null;
       ro.disconnect();
       window.removeEventListener("resize", syncPhysicalCanvas);
+      canvas.removeEventListener("webglcontextlost", onContextLost);
       dprMql?.removeEventListener("change", onDprChange);
       glRendererRef.current?.dispose();
       glRendererRef.current = null;
@@ -433,7 +526,7 @@ export function RemoteViewer() {
       currentStreamSizeRef.current.width,
       phys.width,
     );
-    glRendererRef.current?.redraw(phys.width, phys.height, eff);
+    glRendererRef.current?.redraw(eff);
   }, [sharpnessMode]);
 
   const resolutionOptions = useMemo(() => {
@@ -486,12 +579,14 @@ export function RemoteViewer() {
     }, 500);
 
     function ensureDecoder(codec: string, width = 0, height = 0) {
+      const effWidth = width > 0 ? width : currentStreamSizeRef.current.width;
+      const effHeight = height > 0 ? height : currentStreamSizeRef.current.height;
       const sameConfig =
         decoderRef.current &&
         decoderRef.current.state === "configured" &&
         configuredCodec === codec &&
-        (width === 0 || configuredWidth === width) &&
-        (height === 0 || configuredHeight === height);
+        (effWidth <= 0 || configuredWidth === effWidth) &&
+        (effHeight <= 0 || configuredHeight === effHeight);
       if (sameConfig) {
         return;
       }
@@ -503,10 +598,27 @@ export function RemoteViewer() {
       hasKeyframe = false;
       decodedSinceConfig = 0;
       configuredCodec = codec;
-      configuredWidth = width;
-      configuredHeight = height;
+      configuredWidth = effWidth;
+      configuredHeight = effHeight;
       const decoder = new VideoDecoder({
         output: (frame) => {
+          const isHevc = configuredCodec.startsWith("hev1") || configuredCodec.startsWith("hvc1");
+          // Safety net: if a Windows hardware HEVC decoder still crops >720p frames to a smaller
+          // visibleRect (e.g. 1280x720), immediately fall back to H.264 instead of showing a cropped screen.
+          if (
+            isHevc &&
+            configuredWidth > 0 &&
+            configuredHeight > 0 &&
+            (frame.displayWidth + 16 < configuredWidth || frame.displayHeight + 16 < configuredHeight)
+          ) {
+            frame.close();
+            if (!fallbackSent && activeWs?.readyState === WebSocket.OPEN) {
+              fallbackSent = true;
+              activeWs.send(JSON.stringify({ type: "fallback_h264" }));
+            }
+            return;
+          }
+
           const canvas = canvasRef.current;
           if (canvas) {
             const prevSize = currentStreamSizeRef.current;
@@ -518,20 +630,23 @@ export function RemoteViewer() {
               setResolutionLabel(`${frame.displayWidth}×${frame.displayHeight}`);
             }
 
+            let rendered = false;
             const glRenderer = glRendererRef.current;
-            if (glRenderer) {
-              const phys = canvasPhysSizeRef.current;
-              if (canvas.width !== phys.width || canvas.height !== phys.height) {
-                canvas.width = phys.width;
-                canvas.height = phys.height;
-              }
+            if (glRenderer && !glRenderer.isLost()) {
+              const phys = syncCanvasToStage(canvas) ?? canvasPhysSizeRef.current;
               const eff = computeEffectiveSharpness(
                 sharpnessModeRef.current,
                 frame.displayWidth,
                 phys.width,
               );
-              glRenderer.renderFrame(frame, phys.width, phys.height, eff);
-            } else {
+              rendered = glRenderer.renderFrame(frame, eff);
+              if (!rendered) {
+                glRenderer.dispose();
+                glRendererRef.current = null;
+                setUse2dFallback(true);
+              }
+            }
+            if (!rendered) {
               if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
                 canvas.width = frame.displayWidth;
                 canvas.height = frame.displayHeight;
@@ -564,20 +679,29 @@ export function RemoteViewer() {
           }
         },
       });
-      decoder.configure({
+      const decoderConfig: VideoDecoderConfig = {
         codec,
         hardwareAcceleration: "prefer-hardware",
         optimizeForLatency: true,
-      });
+      };
+      if (effWidth > 0 && effHeight > 0) {
+        decoderConfig.codedWidth = effWidth;
+        decoderConfig.codedHeight = effHeight;
+        decoderConfig.displayAspectWidth = effWidth;
+        decoderConfig.displayAspectHeight = effHeight;
+      }
+      decoder.configure(decoderConfig);
       decoderRef.current = decoder;
     }
 
     async function probeSupportedCodecs(): Promise<string> {
       try {
         if (typeof VideoDecoder?.isConfigSupported === "function") {
-          for (const hevc of ["hev1.1.6.L153.B0", "hev1.1.6.L120.B0"]) {
+          for (const hevc of ["hev1.1.6.L150.B0", "hev1.1.6.L123.B0", "hev1.1.6.L120.B0"]) {
             const res = await VideoDecoder.isConfigSupported({
               codec: hevc,
+              codedWidth: 1920,
+              codedHeight: 1080,
               hardwareAcceleration: "prefer-hardware",
               optimizeForLatency: true,
             });
@@ -675,6 +799,8 @@ export function RemoteViewer() {
                     .then((fitMode) => {
                       if (!closed) {
                         setIsFullscreen(fitMode === "fullscreen");
+                        requestAnimationFrame(() => syncPhysicalCanvasRef.current?.());
+                        setTimeout(() => syncPhysicalCanvasRef.current?.(), 80);
                       }
                     })
                     .catch(() => {});
@@ -696,12 +822,19 @@ export function RemoteViewer() {
 
         const flags = view.getUint8(1);
         const isKey = (flags & 0x01) !== 0;
+        const pktWidth = view.getUint16(2, true);
+        const pktHeight = view.getUint16(4, true);
         const tsLo = view.getUint32(6, true);
         const tsHi = view.getUint32(10, true);
         const timestampUs = tsHi * 4294967296 + tsLo;
 
-        if (!decoderRef.current || decoderRef.current.state !== "configured") {
-          ensureDecoder(configuredCodec || "avc1.4D0028");
+        const dimChangedOnKey =
+          isKey &&
+          pktWidth > 0 &&
+          pktHeight > 0 &&
+          (configuredWidth !== pktWidth || configuredHeight !== pktHeight);
+        if (!decoderRef.current || decoderRef.current.state !== "configured" || dimChangedOnKey) {
+          ensureDecoder(configuredCodec || "avc1.4D0028", pktWidth, pktHeight);
         }
         const decoder = decoderRef.current;
         if (!decoder) return;
@@ -764,7 +897,54 @@ export function RemoteViewer() {
   }, [targetIp, streamPort, secret, controllerName, initWidth, initHeight, initFps, initBitrate, initMode]);
 
   useEffect(() => {
+    const onPointerLockChange = () => {
+      const locked = document.pointerLockElement === canvasRef.current;
+      setGameMode(locked);
+      if (locked) {
+        setTopbarHovered(false);
+        setShowGameHint(true);
+        if (gameHintTimerRef.current !== null) {
+          window.clearTimeout(gameHintTimerRef.current);
+        }
+        gameHintTimerRef.current = window.setTimeout(() => {
+          setShowGameHint(false);
+        }, 2800);
+      } else {
+        setShowGameHint(false);
+      }
+    };
+    document.addEventListener("pointerlockchange", onPointerLockChange);
+    return () => {
+      document.removeEventListener("pointerlockchange", onPointerLockChange);
+      if (gameHintTimerRef.current !== null) {
+        window.clearTimeout(gameHintTimerRef.current);
+      }
+    };
+  }, []);
+
+  function toggleGameMode() {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (document.pointerLockElement === canvas) {
+      document.exitPointerLock?.();
+    } else {
+      canvas.focus();
+      try {
+        const res = canvas.requestPointerLock?.() as unknown as Promise<void> | undefined;
+        if (res && typeof res.catch === "function") {
+          res.catch(() => {});
+        }
+      } catch {}
+    }
+  }
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.altKey && e.code === "KeyG") {
+        e.preventDefault();
+        toggleGameMode();
+        return;
+      }
       if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "SELECT" || target.tagName === "INPUT")) return;
@@ -793,10 +973,10 @@ export function RemoteViewer() {
   }, []);
 
   function getNormalizedCoords(clientX: number, clientY: number): [number, number] | null {
-    const canvas = canvasRef.current;
+    const target = stageRef.current ?? canvasRef.current;
     const streamSize = currentStreamSizeRef.current;
-    if (!canvas || streamSize.width <= 0 || streamSize.height <= 0) return null;
-    const rect = canvas.getBoundingClientRect();
+    if (!target || streamSize.width <= 0 || streamSize.height <= 0) return null;
+    const rect = target.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
 
     const videoAspect = streamSize.width / streamSize.height;
@@ -820,6 +1000,10 @@ export function RemoteViewer() {
 
   function handleMouseMove(e: React.MouseEvent<HTMLCanvasElement>) {
     if (!wsRef.current) return;
+    if (document.pointerLockElement === canvasRef.current) {
+      sendMouseMoveRelativePacket(wsRef.current, e.movementX, e.movementY);
+      return;
+    }
     const now = performance.now();
     if (now - lastMoveSentRef.current < 8) return;
     lastMoveSentRef.current = now;
@@ -833,6 +1017,10 @@ export function RemoteViewer() {
     e.preventDefault();
     canvasRef.current?.focus();
     if (!wsRef.current) return;
+    if (document.pointerLockElement === canvasRef.current) {
+      sendMouseButtonRelativePacket(wsRef.current, e.button, true);
+      return;
+    }
     const coords = getNormalizedCoords(e.clientX, e.clientY);
     if (coords) {
       sendMouseButtonPacket(wsRef.current, e.button, true, coords[0], coords[1]);
@@ -842,6 +1030,10 @@ export function RemoteViewer() {
   function handleMouseUp(e: React.MouseEvent<HTMLCanvasElement>) {
     e.preventDefault();
     if (!wsRef.current) return;
+    if (document.pointerLockElement === canvasRef.current) {
+      sendMouseButtonRelativePacket(wsRef.current, e.button, false);
+      return;
+    }
     const coords = getNormalizedCoords(e.clientX, e.clientY);
     if (coords) {
       sendMouseButtonPacket(wsRef.current, e.button, false, coords[0], coords[1]);
@@ -897,6 +1089,8 @@ export function RemoteViewer() {
     try {
       const mode = await api.fitViewerWindow(size.width, size.height, 44);
       setIsFullscreen(mode === "fullscreen");
+      requestAnimationFrame(() => syncPhysicalCanvasRef.current?.());
+      setTimeout(() => syncPhysicalCanvasRef.current?.(), 80);
     } catch {}
   }
 
@@ -908,6 +1102,8 @@ export function RemoteViewer() {
       if (!next) {
         setTopbarHovered(false);
       }
+      requestAnimationFrame(() => syncPhysicalCanvasRef.current?.());
+      setTimeout(() => syncPhysicalCanvasRef.current?.(), 80);
     } catch {}
   }
 
@@ -965,6 +1161,18 @@ export function RemoteViewer() {
         </div>
 
         <div className="viewer-controls">
+          <button
+            type="button"
+            className={`toolbar-btn ${gameMode ? "active" : ""}`}
+            onClick={toggleGameMode}
+            title={t("gameModeTitle")}
+          >
+            <Gamepad2 size={14} />
+            <span className="btn-label-collapsible">
+              {gameMode ? t("gameModeOn") : t("gameMode")}
+            </span>
+          </button>
+
           <button
             type="button"
             className="toolbar-btn"
@@ -1043,17 +1251,24 @@ export function RemoteViewer() {
         </div>
       </header>
 
-      <div className="viewer-stage">
+      <div className="viewer-stage" ref={stageRef}>
         <canvas
           ref={canvasRef}
           tabIndex={0}
-          className="viewer-canvas"
+          className={`viewer-canvas ${use2dFallback ? "canvas-2d" : ""}`}
           onMouseMove={handleMouseMove}
           onMouseDown={handleMouseDown}
           onMouseUp={handleMouseUp}
           onWheel={handleWheel}
           onContextMenu={(e) => e.preventDefault()}
         />
+
+        {showGameHint && (
+          <div className="viewer-game-toast">
+            <Gamepad2 size={15} />
+            <span>{t("gameModeHint")}</span>
+          </div>
+        )}
 
         {connState !== "streaming" && (
           <div className="viewer-overlay-msg">

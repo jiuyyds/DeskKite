@@ -5,8 +5,9 @@ use std::ptr::{null, null_mut};
 use tracing::{info, warn};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, STILL_ACTIVE};
 use windows_sys::Win32::Security::{
-    DuplicateTokenEx, SecurityIdentification, SetTokenInformation, TokenPrimary, TokenSessionId,
-    TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY,
+    DuplicateTokenEx, SecurityIdentification, SecurityImpersonation, SetTokenInformation,
+    TokenPrimary, TokenSessionId, TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+    TOKEN_QUERY,
 };
 use windows_sys::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
 use windows_sys::Win32::System::Threading::{
@@ -181,4 +182,130 @@ fn spawn_capture_agent_in_session(
         let _ = CloseHandle(pi.hThread);
     }
     Ok(OwnedProcessHandle(pi.hProcess))
+}
+
+#[link(name = "wtsapi32")]
+extern "system" {
+    fn WTSQueryUserToken(session_id: u32, ph_token: *mut HANDLE) -> i32;
+}
+
+#[link(name = "userenv")]
+extern "system" {
+    fn CreateEnvironmentBlock(
+        lp_environment: *mut *mut c_void,
+        h_token: HANDLE,
+        b_inherit: i32,
+    ) -> i32;
+    fn DestroyEnvironmentBlock(lp_environment: *mut c_void) -> i32;
+}
+
+/// Launches the interactive desktop UI (`DeskKite.exe`) inside the active Windows console user
+/// session as the logged-in user (never as `SYSTEM`). Intended to be called from `FreeDeskService`
+/// or a LocalSystem silent-update helper via `freedesk-daemon.exe --launch-ui [--tray]`.
+pub fn launch_ui_in_active_session(ui_exe: &Path, start_in_tray: bool) -> Result<(), String> {
+    if !ui_exe.is_file() {
+        return Err(format!("UI executable not found: {}", ui_exe.display()));
+    }
+
+    let sid = unsafe { WTSGetActiveConsoleSessionId() };
+    if sid == 0xFFFF_FFFF {
+        return Err("no active Windows console session".to_string());
+    }
+
+    let mut user_token: HANDLE = null_mut();
+    let ok_query = unsafe { WTSQueryUserToken(sid, &mut user_token) };
+    if ok_query == 0 || user_token.is_null() {
+        return Err(format!(
+            "WTSQueryUserToken(session={sid}) failed ({})",
+            unsafe { GetLastError() }
+        ));
+    }
+
+    let mut primary_token: HANDLE = null_mut();
+    let ok_dup = unsafe {
+        DuplicateTokenEx(
+            user_token,
+            TOKEN_ALL_ACCESS,
+            null(),
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut primary_token,
+        )
+    };
+    unsafe {
+        let _ = CloseHandle(user_token);
+    }
+    if ok_dup == 0 || primary_token.is_null() {
+        return Err(format!("DuplicateTokenEx(user) failed ({})", unsafe {
+            GetLastError()
+        }));
+    }
+
+    let mut env_block: *mut c_void = null_mut();
+    let has_env = unsafe { CreateEnvironmentBlock(&mut env_block, primary_token, 0) } != 0;
+
+    let mut desktop = to_wide_null("winsta0\\default");
+    let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    si.lpDesktop = desktop.as_mut_ptr();
+
+    let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let cmd_str = if start_in_tray {
+        format!("\"{}\" --tray", ui_exe.display())
+    } else {
+        format!("\"{}\"", ui_exe.display())
+    };
+    let mut cmd_wide = to_wide_null(&cmd_str);
+    let working_dir = ui_exe.parent().unwrap_or_else(|| Path::new("."));
+    let cwd_wide = to_wide_null(&working_dir.to_string_lossy());
+
+    let flags = if has_env {
+        CREATE_UNICODE_ENVIRONMENT
+    } else {
+        0
+    };
+
+    let ok_create = unsafe {
+        CreateProcessAsUserW(
+            primary_token,
+            null(),
+            cmd_wide.as_mut_ptr(),
+            null(),
+            null(),
+            0,
+            flags,
+            if has_env { env_block as *const c_void } else { null() },
+            cwd_wide.as_ptr(),
+            &si,
+            &mut pi,
+        )
+    };
+
+    if has_env && !env_block.is_null() {
+        unsafe {
+            let _ = DestroyEnvironmentBlock(env_block);
+        }
+    }
+    unsafe {
+        let _ = CloseHandle(primary_token);
+    }
+
+    if ok_create == 0 {
+        return Err(format!(
+            "CreateProcessAsUserW(UI) failed ({}) for session {sid}",
+            unsafe { GetLastError() }
+        ));
+    }
+
+    unsafe {
+        let _ = CloseHandle(pi.hThread);
+        let _ = CloseHandle(pi.hProcess);
+    }
+    info!(
+        "Launched UI {} in active console session {} (tray={})",
+        ui_exe.display(),
+        sid,
+        start_in_tray
+    );
+    Ok(())
 }

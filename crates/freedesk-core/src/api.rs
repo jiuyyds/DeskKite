@@ -99,11 +99,28 @@ pub struct PatchDeviceRequest {
     pub device_pubkey: Option<Option<String>>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppReleaseInfo {
+    pub version: String,
+    pub build: u64,
+    pub platform: String,
+    pub arch: String,
+    pub kind: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub notes: String,
+    pub mandatory: bool,
+    pub published_at: i64,
+    pub download_url: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HeartbeatResponse {
     pub ok: bool,
     pub device_id: String,
     pub last_seen_at: i64,
+    #[serde(default)]
+    pub latest_release: Option<AppReleaseInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -196,6 +213,11 @@ struct MeEnvelope {
     mesh: MeshCredentials,
 }
 
+#[derive(Debug, Deserialize)]
+struct LatestReleaseEnvelope {
+    release: Option<AppReleaseInfo>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ApiClient {
     base_url: String,
@@ -247,6 +269,23 @@ impl ApiClient {
     pub async fn health(&self) -> Result<serde_json::Value, ApiError> {
         let res = self.http.get(format!("{}/api/health", self.base_url)).send().await?;
         Self::parse_json(res).await
+    }
+
+    pub async fn fetch_latest_release(
+        &self,
+        platform: &str,
+        arch: &str,
+    ) -> Result<Option<AppReleaseInfo>, ApiError> {
+        let res = self
+            .http
+            .get(format!(
+                "{}/api/updates/latest?platform={}&arch={}",
+                self.base_url, platform, arch
+            ))
+            .send()
+            .await?;
+        let env: LatestReleaseEnvelope = Self::parse_json(res).await?;
+        Ok(env.release)
     }
 
     pub async fn register(&self, email: &str, password: &str) -> Result<AuthSessionResponse, ApiError> {

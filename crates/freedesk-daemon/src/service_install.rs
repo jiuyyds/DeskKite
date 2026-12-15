@@ -1,3 +1,5 @@
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 use std::thread;
@@ -42,8 +44,35 @@ fn run_cmd(program: &str, args: &[&str]) -> (bool, String) {
     }
 }
 
+fn append_install_log(msg: &str) {
+    let dir = Path::new(r"C:\ProgramData\FreeDesk");
+    let _ = fs::create_dir_all(dir);
+    if let Ok(mut f) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("service-install.log"))
+    {
+        let _ = writeln!(f, "{msg}");
+    }
+}
+
 pub fn build_service_bin_path(exe_path: &Path) -> String {
     format!("\"{}\"", exe_path.display())
+}
+
+pub fn build_sc_service_args(exists: bool, bin_path: &str) -> Vec<String> {
+    vec![
+        if exists { "config" } else { "create" }.to_string(),
+        SERVICE_NAME.to_string(),
+        "binPath=".to_string(),
+        bin_path.to_string(),
+        "start=".to_string(),
+        "auto".to_string(),
+        "obj=".to_string(),
+        "LocalSystem".to_string(),
+        "DisplayName=".to_string(),
+        SERVICE_DISPLAY_NAME.to_string(),
+    ]
 }
 
 pub fn firewall_rules(
@@ -146,38 +175,12 @@ pub fn install_service() -> Result<(), String> {
     wait_service_stopped(5);
 
     let (exists, _) = run_cmd("sc.exe", &["query", SERVICE_NAME]);
-    let bin_arg = format!("binPath={bin_path}");
-    let display_arg = format!("DisplayName={SERVICE_DISPLAY_NAME}");
-
-    let (ok, out) = if exists {
-        run_cmd(
-            "sc.exe",
-            &[
-                "config",
-                SERVICE_NAME,
-                &bin_arg,
-                "start=",
-                "auto",
-                "obj=",
-                "LocalSystem",
-                &display_arg,
-            ],
-        )
-    } else {
-        run_cmd(
-            "sc.exe",
-            &[
-                "create",
-                SERVICE_NAME,
-                &bin_arg,
-                "start=",
-                "auto",
-                "obj=",
-                "LocalSystem",
-                &display_arg,
-            ],
-        )
-    };
+    let sc_args = build_sc_service_args(exists, &bin_path);
+    let sc_arg_refs: Vec<&str> = sc_args.iter().map(String::as_str).collect();
+    let (ok, out) = run_cmd("sc.exe", &sc_arg_refs);
+    append_install_log(&format!(
+        "install_service(exists={exists}, bin={bin_path}): ok={ok} out={out}"
+    ));
     if !ok {
         return Err(format!("sc.exe service registration failed: {out}"));
     }
@@ -216,11 +219,14 @@ pub fn install_service() -> Result<(), String> {
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let (fw_ok, fw_out) = run_cmd("netsh", &arg_refs);
         if !fw_ok {
+            append_install_log(&format!("firewall rule '{name}' failed: {fw_out}"));
             return Err(format!("failed to add firewall rule '{name}': {fw_out}"));
         }
     }
+    append_install_log("firewall rules configured");
 
     let (start_ok, start_out) = run_cmd("sc.exe", &["start", SERVICE_NAME]);
+    append_install_log(&format!("sc.exe start {SERVICE_NAME}: ok={start_ok} out={start_out}"));
     if !start_ok && !start_out.contains("1056") {
         return Err(format!("failed to start {SERVICE_NAME}: {start_out}"));
     }
@@ -272,5 +278,21 @@ mod tests {
         assert!(rules[0].1.contains(&"localport=48190".to_string()));
         assert_eq!(rules[1].0, FIREWALL_STREAM_RULE);
         assert!(rules[1].1.contains(&"localport=48191".to_string()));
+    }
+
+    #[test]
+    fn builds_sc_service_args_with_space_separated_options() {
+        let create_args = build_sc_service_args(false, r#""C:\Program Files\DeskKite\freedesk-daemon.exe""#);
+        assert_eq!(create_args[0], "create");
+        assert_eq!(create_args[1], SERVICE_NAME);
+        assert_eq!(create_args[2], "binPath=");
+        assert_eq!(create_args[3], r#""C:\Program Files\DeskKite\freedesk-daemon.exe""#);
+        assert_eq!(create_args[8], "DisplayName=");
+        assert_eq!(create_args[9], SERVICE_DISPLAY_NAME);
+
+        let config_args = build_sc_service_args(true, r#""C:\Program Files\DeskKite\freedesk-daemon.exe""#);
+        assert_eq!(config_args[0], "config");
+        assert_eq!(config_args[2], "binPath=");
+        assert_eq!(config_args[8], "DisplayName=");
     }
 }

@@ -8,6 +8,7 @@ mod native_stream;
 mod power;
 mod runtime_paths;
 mod service_install;
+mod updater;
 
 use std::ffi::OsString;
 use std::sync::Arc;
@@ -26,7 +27,7 @@ use crate::capture_agent_supervisor::CaptureAgentSupervisor;
 use crate::credentials::{default_session_path, load_session, save_session};
 use crate::display::probe_active_displays;
 use crate::easytier::EasyTierManager;
-use crate::host_gateway::{disconnect_capture_agent, run_host_gateway};
+use crate::host_gateway::{disconnect_capture_agent, probe_capture_health, run_host_gateway};
 use crate::ipc_server::{
     run_named_pipe_server, start_account_mesh_if_possible, DaemonContext, DaemonState,
 };
@@ -83,6 +84,26 @@ fn main() {
         }
     }
 
+    if args.iter().any(|a| a == "--launch-ui") {
+        let start_in_tray = args.iter().any(|a| a == "--tray");
+        let ui_exe = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("DeskKite.exe")));
+        match ui_exe {
+            Some(path) => match capture_agent_supervisor::launch_ui_in_active_session(&path, start_in_tray) {
+                Ok(()) => std::process::exit(0),
+                Err(err) => {
+                    eprintln!("LAUNCH_UI_ERROR: {err}");
+                    std::process::exit(1);
+                }
+            },
+            None => {
+                eprintln!("LAUNCH_UI_ERROR: could not resolve DeskKite.exe path");
+                std::process::exit(1);
+            }
+        }
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -91,6 +112,7 @@ fn main() {
         .init();
 
     if args.iter().any(|a| a == "--capture-agent") {
+        crate::native_stream::capture::enable_per_monitor_dpi_awareness();
         info!("Starting FreeDesk native capture agent...");
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         rt.block_on(async {
@@ -103,6 +125,7 @@ fn main() {
     }
 
     if args.iter().any(|a| a == "--console") {
+        crate::native_stream::capture::enable_per_monitor_dpi_awareness();
         info!("Starting FreeDesk Daemon in console mode...");
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         rt.block_on(async {
@@ -204,17 +227,22 @@ async fn run_daemon_loop(
         }
     }
 
+    let api_for_updater = api.clone();
     let state = Arc::new(RwLock::new(DaemonState {
         api,
         session,
         access_token,
         virtual_ip: None,
         active_controlled_by: None,
+        controlled_since: None,
         active_controlling: None,
         mesh_peers: Vec::new(),
         active_mesh_secret: None,
         easytier_error: None,
     }));
+
+    let (updater, updater_handles) =
+        updater::spawn_updater(api_for_updater, Arc::clone(&state), is_service_mode);
 
     let easy = Arc::new(Mutex::new(EasyTierManager::new(
         paths.easytier_core.clone(),
@@ -242,6 +270,7 @@ async fn run_daemon_loop(
         easy: Arc::clone(&easy),
         paths,
         is_service_mode,
+        updater: updater.clone(),
     };
 
     start_account_mesh_if_possible(&ctx).await;
@@ -265,12 +294,38 @@ async fn run_daemon_loop(
     let mesh_sup = Arc::clone(&capture_supervisor);
     let mesh_handle = tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(3));
+        let mut revive_ticks: u32 = 0;
         loop {
             interval.tick().await;
             if is_service_mode {
                 let mut sup = mesh_sup.lock().await;
                 if let Err(e) = sup.ensure_running() {
                     warn!("Capture agent watchdog failed: {e}");
+                }
+            }
+
+            // Reconcile stale active_controlled_by if the capture agent is no longer streaming
+            // (e.g., abrupt disconnect or capture-agent restart without /internal/session-ended).
+            let should_check_controlled = {
+                let guard = mesh_ctx.state.read().await;
+                guard.active_controlled_by.is_some()
+                    && guard
+                        .controlled_since
+                        .map(|t| t.elapsed() >= Duration::from_secs(5))
+                        .unwrap_or(true)
+            };
+            if should_check_controlled {
+                let health = probe_capture_health().await;
+                if !health.online || !health.streaming {
+                    let mut guard = mesh_ctx.state.write().await;
+                    if guard
+                        .controlled_since
+                        .map(|t| t.elapsed() >= Duration::from_secs(5))
+                        .unwrap_or(true)
+                    {
+                        guard.active_controlled_by = None;
+                        guard.controlled_since = None;
+                    }
                 }
             }
 
@@ -287,6 +342,7 @@ async fn run_daemon_loop(
             };
 
             if is_active {
+                revive_ticks = 0;
                 let changed_vip = {
                     let mut guard = mesh_ctx.state.write().await;
                     let changed = vip.is_some() && guard.virtual_ip != vip;
@@ -309,12 +365,34 @@ async fn run_daemon_loop(
                 if let Some((api, Some(token), Some(dev_id), Some(new_ip))) = changed_vip {
                     let _ = api.heartbeat(&token, &dev_id, Some(&new_ip)).await;
                 }
+            } else {
+                {
+                    let mut guard = mesh_ctx.state.write().await;
+                    guard.virtual_ip = None;
+                    guard.mesh_peers.clear();
+                }
+                revive_ticks += 1;
+                if revive_ticks >= 3 {
+                    revive_ticks = 0;
+                    let should_revive = {
+                        let guard = mesh_ctx.state.read().await;
+                        guard.session.is_some()
+                            && guard
+                                .easytier_error
+                                .as_deref()
+                                .is_none_or(|e| !e.contains("not found"))
+                    };
+                    if should_revive {
+                        start_account_mesh_if_possible(&mesh_ctx).await;
+                    }
+                }
             }
         }
     });
 
     // Periodic cloud heartbeat when logged in
     let hb_state = Arc::clone(&state);
+    let hb_updater = updater.clone();
     let hb_handle = tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
         loop {
@@ -329,8 +407,15 @@ async fn run_daemon_loop(
                 )
             };
             if let (Some(token), Some(dev_id)) = (token, dev_id) {
-                if let Err(e) = api.heartbeat(&token, &dev_id, vip.as_deref()).await {
-                    warn!("heartbeat failed: {e}");
+                match api.heartbeat(&token, &dev_id, vip.as_deref()).await {
+                    Ok(resp) => {
+                        if let Some(rel) = resp.latest_release {
+                            hb_updater.notify_release(rel);
+                        }
+                    }
+                    Err(e) => {
+                        warn!("heartbeat failed: {e}");
+                    }
                 }
             }
         }
@@ -349,6 +434,9 @@ async fn run_daemon_loop(
     gw_handle.abort();
     mesh_handle.abort();
     hb_handle.abort();
+    for h in updater_handles {
+        h.abort();
+    }
     if let Some(h) = in_process_capture {
         h.abort();
     }

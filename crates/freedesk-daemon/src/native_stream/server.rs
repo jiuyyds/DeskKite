@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ use tracing::{info, warn};
 
 use crate::host_gateway::gateway_port;
 use crate::native_stream::capture::{
-    bgra_to_nv12_scaled, compute_scaled_dimensions, DesktopCapturer,
+    bgra_to_nv12_scaled, compute_scaled_dimensions, CaptureRect, DesktopCapturer,
 };
 use crate::native_stream::encoder::H264Encoder;
 use crate::native_stream::input::handle_input_packet;
@@ -71,6 +71,40 @@ struct HelloPayload {
 enum OutboundMsg {
     Text(String),
     Binary(Vec<u8>),
+}
+
+struct SharedCaptureRect {
+    left: AtomicI32,
+    top: AtomicI32,
+    width: AtomicI32,
+    height: AtomicI32,
+}
+
+impl SharedCaptureRect {
+    fn new() -> Self {
+        Self {
+            left: AtomicI32::new(0),
+            top: AtomicI32::new(0),
+            width: AtomicI32::new(0),
+            height: AtomicI32::new(0),
+        }
+    }
+
+    fn store(&self, rect: CaptureRect) {
+        self.left.store(rect.left, Ordering::Relaxed);
+        self.top.store(rect.top, Ordering::Relaxed);
+        self.width.store(rect.width, Ordering::Relaxed);
+        self.height.store(rect.height, Ordering::Relaxed);
+    }
+
+    fn load(&self) -> CaptureRect {
+        CaptureRect {
+            left: self.left.load(Ordering::Relaxed),
+            top: self.top.load(Ordering::Relaxed),
+            width: self.width.load(Ordering::Relaxed),
+            height: self.height.load(Ordering::Relaxed),
+        }
+    }
 }
 
 struct SendMetrics {
@@ -378,6 +412,7 @@ async fn verify_secret_with_gateway(secret: &str, controller_name: &str) -> Resu
 
     let gw = gateway_port();
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(3))
         .build()
         .map_err(|e| e.to_string())?;
@@ -408,6 +443,7 @@ async fn verify_secret_with_gateway(secret: &str, controller_name: &str) -> Resu
 async fn notify_session_ended() {
     let gw = gateway_port();
     if let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(2))
         .build()
     {
@@ -582,12 +618,14 @@ async fn handle_stream_client(
     });
 
     let metrics = Arc::new(SendMetrics::new());
+    let capture_rect = Arc::new(SharedCaptureRect::new());
     let session_start = Instant::now();
     let (tx, mut rx) = mpsc::channel::<OutboundMsg>(8);
     let worker_stop = Arc::clone(&stop_flag);
     let worker_cfg = Arc::clone(&cfg);
     let worker_enc = Arc::clone(&encoder_label);
     let worker_metrics = Arc::clone(&metrics);
+    let worker_rect = Arc::clone(&capture_rect);
 
     let capture_thread = std::thread::spawn(move || {
         run_capture_encode_loop(
@@ -596,6 +634,7 @@ async fn handle_stream_client(
             worker_cfg,
             worker_enc,
             worker_metrics,
+            worker_rect,
             session_start,
         );
     });
@@ -636,7 +675,7 @@ async fn handle_stream_client(
             incoming = ws_source.next() => {
                 match incoming {
                     Some(Ok(Message::Binary(data))) => {
-                        handle_input_packet(&data);
+                        handle_input_packet(&data, capture_rect.load());
                     }
                     Some(Ok(Message::Text(txt))) => {
                         if let Ok(cmd) = serde_json::from_str::<ControlCommand>(&txt) {
@@ -768,9 +807,11 @@ fn run_capture_encode_loop(
     cfg: Arc<SharedStreamConfig>,
     encoder_label: Arc<StdMutex<String>>,
     metrics: Arc<SendMetrics>,
+    capture_rect: Arc<SharedCaptureRect>,
     session_start: Instant,
 ) {
     let mut capturer = DesktopCapturer::new();
+    capture_rect.store(capturer.desktop_rect());
     let (mut src_w, mut src_h) = capturer.dimensions();
     let mut max_w = cfg.max_width.load(Ordering::SeqCst);
     let mut max_h = cfg.max_height.load(Ordering::SeqCst);
@@ -935,7 +976,11 @@ fn run_capture_encode_loop(
         }
 
         let captured = match capturer.capture_frame(interval_ms) {
-            Ok(Some(f)) => Some((f.width, f.height)),
+            Ok(Some(f)) => {
+                let dims = (f.width, f.height);
+                capture_rect.store(capturer.desktop_rect());
+                Some(dims)
+            }
             Ok(None) => None,
             Err(e) => {
                 warn!("capture_frame error: {e}");
