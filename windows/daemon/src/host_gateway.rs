@@ -331,6 +331,44 @@ async fn handle_connection(
         return write_http_json(&mut stream, 200, "OK", &serde_json::json!({ "ok": true })).await;
     }
 
+    if is_loopback && method == "POST" && path == "/internal/verify-clipboard-secret" {
+        let parsed: VerifySecretBody = match serde_json::from_slice(&body) {
+            Ok(p) => p,
+            Err(e) => {
+                return write_http_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &serde_json::json!({ "ok": false, "error": e.to_string() }),
+                )
+                .await;
+            }
+        };
+        if !is_authorized_secret(&state, Some(&parsed.secret)).await {
+            return write_http_json(
+                &mut stream,
+                403,
+                "Forbidden",
+                &serde_json::json!({ "ok": false, "error": "invalid secret" }),
+            )
+            .await;
+        }
+        let allow_remote = {
+            let guard = state.read().await;
+            guard.session.as_ref().map(|s| s.allow_remote).unwrap_or(true)
+        };
+        if !allow_remote {
+            return write_http_json(
+                &mut stream,
+                423,
+                "Locked",
+                &serde_json::json!({ "ok": false, "error": "remote control paused by host" }),
+            )
+            .await;
+        }
+        return write_http_json(&mut stream, 200, "OK", &serde_json::json!({ "ok": true })).await;
+    }
+
     if is_loopback && method == "POST" && path == "/internal/session-ended" {
         let mut guard = state.write().await;
         guard.active_controlled_by = None;

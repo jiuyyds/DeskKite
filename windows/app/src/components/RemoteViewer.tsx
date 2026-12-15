@@ -1,8 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Gamepad2, Maximize2, Minimize2, Monitor, Power, ShieldAlert, Sparkles } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
+import {
+  Activity,
+  Check,
+  Clipboard,
+  Copy,
+  Eye,
+  EyeOff,
+  Gamepad2,
+  Maximize2,
+  Minimize2,
+  Monitor,
+  Power,
+  ScanText,
+  ShieldAlert,
+  Sparkles,
+  Terminal,
+  X,
+} from "lucide-react";
 import { useI18n } from "../i18n";
 import { api } from "../tauriApi";
-import type { QualityMode } from "../types";
+import type { ClipboardUiEvent, OcrRecognitionResult, QualityMode } from "../types";
 
 type SharpnessMode = "auto" | "strong" | "off";
 
@@ -438,6 +456,453 @@ export function RemoteViewer() {
   const [gameMode, setGameMode] = useState(false);
   const [showGameHint, setShowGameHint] = useState(false);
   const gameHintTimerRef = useRef<number | null>(null);
+  const [clipboardEnabled, setClipboardEnabled] = useState(true);
+  const [clipToast, setClipToast] = useState<ClipboardUiEvent | null>(null);
+  const clipToastTimerRef = useRef<number | null>(null);
+
+  // Privacy Screen (Curtain Mode)
+  const [privacyActive, setPrivacyActive] = useState(false);
+  const [privacyToast, setPrivacyToast] = useState<string | null>(null);
+  const privacyToastTimerRef = useRef<number | null>(null);
+
+  // Offline WinRT Screen OCR
+  const [ocrSelecting, setOcrSelecting] = useState(false);
+  const ocrSelectingRef = useRef(false);
+  ocrSelectingRef.current = ocrSelecting;
+  const [ocrDrag, setOcrDrag] = useState<{
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+  } | null>(null);
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const [ocrResult, setOcrResult] = useState<OcrRecognitionResult | null>(null);
+  const [ocrError, setOcrError] = useState<string | null>(null);
+  const [ocrCopied, setOcrCopied] = useState(false);
+
+  // Lightweight Remote PowerShell Terminal
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [terminalStatus, setTerminalStatus] = useState<
+    "disconnected" | "connecting" | "ready" | "error"
+  >("disconnected");
+  const [terminalChunks, setTerminalChunks] = useState<
+    Array<{ id: number; stream: "stdout" | "stderr" | "cmd" | "sys"; text: string }>
+  >([]);
+  const [terminalInput, setTerminalInput] = useState("");
+  const termWsRef = useRef<WebSocket | null>(null);
+  const termOutRef = useRef<HTMLDivElement | null>(null);
+  const termInputRef = useRef<HTMLInputElement | null>(null);
+  const termHistoryRef = useRef<string[]>([]);
+  const termHistoryIdxRef = useRef<number>(-1);
+  const termSeqRef = useRef(1);
+
+  const showPrivacyNotice = (msg: string) => {
+    if (privacyToastTimerRef.current !== null) {
+      window.clearTimeout(privacyToastTimerRef.current);
+    }
+    setPrivacyToast(msg);
+    privacyToastTimerRef.current = window.setTimeout(() => {
+      setPrivacyToast((cur) => (cur === msg ? null : cur));
+    }, 4200);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (privacyToastTimerRef.current !== null) {
+        window.clearTimeout(privacyToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  function appendTerminalChunk(stream: "stdout" | "stderr" | "cmd" | "sys", text: string) {
+    const id = termSeqRef.current++;
+    setTerminalChunks((prev) => {
+      const next = [...prev, { id, stream, text }];
+      return next.length > 600 ? next.slice(next.length - 600) : next;
+    });
+  }
+
+  useEffect(() => {
+    if (!terminalOpen) {
+      try {
+        termWsRef.current?.close();
+      } catch {}
+      termWsRef.current = null;
+      setTerminalStatus("disconnected");
+      return;
+    }
+
+    let disposed = false;
+    setTerminalStatus("connecting");
+    const wsUrl = `ws://${targetIp}:${streamPort}/terminal?secret=${encodeURIComponent(secret)}`;
+    const tws = new WebSocket(wsUrl);
+    termWsRef.current = tws;
+
+    tws.onopen = () => {
+      if (!disposed) {
+        setTerminalStatus("ready");
+        requestAnimationFrame(() => termInputRef.current?.focus());
+      }
+    };
+
+    tws.onmessage = (ev) => {
+      if (disposed || typeof ev.data !== "string") return;
+      try {
+        const msg = JSON.parse(ev.data) as {
+          type?: string;
+          stream?: "stdout" | "stderr";
+          data?: string;
+        };
+        if (msg.type === "ready") {
+          setTerminalStatus("ready");
+        } else if (msg.type === "output" && typeof msg.data === "string") {
+          appendTerminalChunk(msg.stream === "stderr" ? "stderr" : "stdout", msg.data);
+        }
+      } catch {}
+    };
+
+    tws.onerror = () => {
+      if (!disposed) {
+        setTerminalStatus("error");
+      }
+    };
+
+    tws.onclose = () => {
+      if (!disposed) {
+        setTerminalStatus("disconnected");
+      }
+    };
+
+    return () => {
+      disposed = true;
+      try {
+        tws.close();
+      } catch {}
+      if (termWsRef.current === tws) {
+        termWsRef.current = null;
+      }
+    };
+  }, [terminalOpen, targetIp, streamPort, secret]);
+
+  useEffect(() => {
+    const el = termOutRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [terminalChunks]);
+
+  function togglePrivacyScreen() {
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    wsRef.current.send(
+      JSON.stringify({
+        type: "set_privacy_screen",
+        enabled: !privacyActive,
+      }),
+    );
+  }
+
+  function startOcrSelection() {
+    if (document.pointerLockElement === canvasRef.current) {
+      document.exitPointerLock?.();
+    }
+    setOcrError(null);
+    setOcrResult(null);
+    setOcrCopied(false);
+    setOcrDrag(null);
+    setOcrSelecting(true);
+  }
+
+  async function runOcrCapture(rectCss?: { x: number; y: number; w: number; h: number }) {
+    const canvas = canvasRef.current;
+    const stage = stageRef.current;
+    if (!canvas || !stage) return;
+
+    const stageRect = stage.getBoundingClientRect();
+    if (stageRect.width <= 0 || stageRect.height <= 0) return;
+
+    const streamSize = currentStreamSizeRef.current;
+    const videoAspect =
+      streamSize.width > 0 && streamSize.height > 0
+        ? streamSize.width / streamSize.height
+        : stageRect.width / stageRect.height;
+    const stageAspect = stageRect.width / stageRect.height;
+    let drawW = stageRect.width;
+    let drawH = stageRect.height;
+    let offsetX = 0;
+    let offsetY = 0;
+    if (stageAspect > videoAspect) {
+      drawW = stageRect.height * videoAspect;
+      offsetX = (stageRect.width - drawW) / 2;
+    } else {
+      drawH = stageRect.width / videoAspect;
+      offsetY = (stageRect.height - drawH) / 2;
+    }
+
+    const sel = rectCss ?? { x: offsetX, y: offsetY, w: drawW, h: drawH };
+    let sx = 0;
+    let sy = 0;
+    let sw = 0;
+    let sh = 0;
+
+    const glRenderer = glRendererRef.current;
+    if (glRenderer && !glRenderer.isLost()) {
+      // WebGL2 uses preserveDrawingBuffer: false, so redraw on the exact same tick before drawImage!
+      const phys = syncCanvasToStage(canvas) ?? canvasPhysSizeRef.current;
+      const eff = computeEffectiveSharpness(
+        sharpnessModeRef.current,
+        currentStreamSizeRef.current.width,
+        phys.width,
+      );
+      glRenderer.redraw(eff);
+
+      const scaleX = canvas.width / stageRect.width;
+      const scaleY = canvas.height / stageRect.height;
+      sx = Math.max(0, Math.min(canvas.width - 1, Math.round(sel.x * scaleX)));
+      sy = Math.max(0, Math.min(canvas.height - 1, Math.round(sel.y * scaleY)));
+      sw = Math.max(1, Math.min(canvas.width - sx, Math.round(sel.w * scaleX)));
+      sh = Math.max(1, Math.min(canvas.height - sy, Math.round(sel.h * scaleY)));
+    } else {
+      const clampedLeft = Math.max(offsetX, Math.min(offsetX + drawW, sel.x));
+      const clampedTop = Math.max(offsetY, Math.min(offsetY + drawH, sel.y));
+      const clampedRight = Math.max(clampedLeft, Math.min(offsetX + drawW, sel.x + sel.w));
+      const clampedBottom = Math.max(clampedTop, Math.min(offsetY + drawH, sel.y + sel.h));
+      const scaleX = canvas.width / Math.max(1, drawW);
+      const scaleY = canvas.height / Math.max(1, drawH);
+      sx = Math.max(0, Math.min(canvas.width - 1, Math.round((clampedLeft - offsetX) * scaleX)));
+      sy = Math.max(0, Math.min(canvas.height - 1, Math.round((clampedTop - offsetY) * scaleY)));
+      sw = Math.max(1, Math.min(canvas.width - sx, Math.round((clampedRight - clampedLeft) * scaleX)));
+      sh = Math.max(1, Math.min(canvas.height - sy, Math.round((clampedBottom - clampedTop) * scaleY)));
+    }
+
+    if (sw < 10 || sh < 10) {
+      return;
+    }
+
+    const maxOcrSide = 2560;
+    const scale = Math.min(1, maxOcrSide / Math.max(sw, sh));
+    const out = document.createElement("canvas");
+    out.width = Math.max(1, Math.round(sw * scale));
+    out.height = Math.max(1, Math.round(sh * scale));
+    const ctx = out.getContext("2d");
+    if (!ctx) return;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, out.width, out.height);
+
+    setOcrSelecting(false);
+    setOcrDrag(null);
+    setOcrBusy(true);
+    setOcrError(null);
+    setOcrCopied(false);
+
+    try {
+      const blob = await new Promise<Blob | null>((resolve) => out.toBlob(resolve, "image/png"));
+      if (!blob) {
+        throw new Error("Failed to encode OCR snapshot");
+      }
+      const buf = await blob.arrayBuffer();
+      const bytes = Array.from(new Uint8Array(buf));
+      const res = await api.recognizeImageOcr(bytes);
+      setOcrResult(res);
+    } catch (err) {
+      setOcrError(String(err));
+    } finally {
+      setOcrBusy(false);
+    }
+  }
+
+  function handleOcrMouseDown(e: React.MouseEvent<HTMLDivElement>) {
+    if (e.button !== 0) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    const y = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+    setOcrDrag({ startX: x, startY: y, curX: x, curY: y });
+  }
+
+  function handleOcrMouseMove(e: React.MouseEvent<HTMLDivElement>) {
+    if (!ocrDrag) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    const y = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+    setOcrDrag((prev) => (prev ? { ...prev, curX: x, curY: y } : null));
+  }
+
+  function handleOcrMouseUp() {
+    if (!ocrDrag) return;
+    const x = Math.min(ocrDrag.startX, ocrDrag.curX);
+    const y = Math.min(ocrDrag.startY, ocrDrag.curY);
+    const w = Math.abs(ocrDrag.curX - ocrDrag.startX);
+    const h = Math.abs(ocrDrag.curY - ocrDrag.startY);
+    setOcrDrag(null);
+    if (w >= 12 && h >= 12) {
+      void runOcrCapture({ x, y, w, h });
+    }
+  }
+
+  async function handleCopyOcrText() {
+    if (!ocrResult?.text) return;
+    try {
+      await navigator.clipboard.writeText(ocrResult.text);
+      setOcrCopied(true);
+      window.setTimeout(() => setOcrCopied(false), 2000);
+    } catch {}
+  }
+
+  function handleSendTerminalCommand(e?: React.FormEvent) {
+    e?.preventDefault();
+    const cmd = terminalInput;
+    if (!termWsRef.current || termWsRef.current.readyState !== WebSocket.OPEN) return;
+    if (cmd.trim().length > 0) {
+      const hist = termHistoryRef.current;
+      if (hist[hist.length - 1] !== cmd) {
+        hist.push(cmd);
+        if (hist.length > 80) hist.shift();
+      }
+      termHistoryIdxRef.current = -1;
+    }
+    appendTerminalChunk("cmd", `PS> ${cmd}\n`);
+    termWsRef.current.send(JSON.stringify({ type: "input", data: `${cmd}\r\n` }));
+    setTerminalInput("");
+  }
+
+  function handleInterruptTerminal() {
+    if (!termWsRef.current || termWsRef.current.readyState !== WebSocket.OPEN) return;
+    termWsRef.current.send(JSON.stringify({ type: "interrupt" }));
+  }
+
+  function handleTerminalInputKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "ArrowUp") {
+      const hist = termHistoryRef.current;
+      if (hist.length === 0) return;
+      e.preventDefault();
+      const nextIdx =
+        termHistoryIdxRef.current === -1
+          ? hist.length - 1
+          : Math.max(0, termHistoryIdxRef.current - 1);
+      termHistoryIdxRef.current = nextIdx;
+      setTerminalInput(hist[nextIdx]);
+    } else if (e.key === "ArrowDown") {
+      const hist = termHistoryRef.current;
+      if (termHistoryIdxRef.current === -1) return;
+      e.preventDefault();
+      const nextIdx = termHistoryIdxRef.current + 1;
+      if (nextIdx >= hist.length) {
+        termHistoryIdxRef.current = -1;
+        setTerminalInput("");
+      } else {
+        termHistoryIdxRef.current = nextIdx;
+        setTerminalInput(hist[nextIdx]);
+      }
+    } else if (e.ctrlKey && e.key.toLowerCase() === "c") {
+      const el = e.currentTarget;
+      if (el.selectionStart === el.selectionEnd) {
+        e.preventDefault();
+        handleInterruptTerminal();
+      }
+    }
+  }
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void listen<ClipboardUiEvent>("clipboard-event", (event) => {
+      if (disposed) return;
+      const ev = event.payload;
+      if (ev.kind === "loopback_skipped") return;
+      if (clipToastTimerRef.current !== null) {
+        window.clearTimeout(clipToastTimerRef.current);
+        clipToastTimerRef.current = null;
+      }
+      setClipToast(ev);
+      if (ev.kind !== "offer_pending" && ev.kind !== "progress") {
+        clipToastTimerRef.current = window.setTimeout(() => {
+          setClipToast((cur) => (cur === ev ? null : cur));
+        }, 3200);
+      }
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+      if (clipToastTimerRef.current !== null) {
+        window.clearTimeout(clipToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  function formatBytesUi(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
+  async function toggleClipboardSync() {
+    const next = !clipboardEnabled;
+    setClipboardEnabled(next);
+    try {
+      await api.setClipboardSyncEnabled(next);
+    } catch {}
+  }
+
+  async function handleAcceptClipOffer(offerId: string) {
+    try {
+      await api.acceptClipboardOffer(offerId);
+    } catch {}
+  }
+
+  async function handleDismissClipOffer(offerId: string) {
+    setClipToast(null);
+    try {
+      await api.dismissClipboardOffer(offerId);
+    } catch {}
+  }
+
+  function renderClipToastMessage(ev: ClipboardUiEvent): string {
+    if (ev.kind === "synced_text") {
+      return ev.direction === "inbound"
+        ? t("clipboardSyncedTextIn")
+        : t("clipboardSyncedTextOut");
+    }
+    if (ev.kind === "synced_image") {
+      return ev.direction === "inbound"
+        ? t("clipboardSyncedImgIn", { info: ev.label })
+        : t("clipboardSyncedImgOut", { info: ev.label });
+    }
+    if (ev.kind === "synced_files") {
+      const size = formatBytesUi(ev.total_bytes);
+      return ev.direction === "inbound"
+        ? t("clipboardSyncedFilesIn", { count: ev.file_count, size })
+        : t("clipboardSyncedFilesOut", { count: ev.file_count, size });
+    }
+    if (ev.kind === "progress") {
+      const pct =
+        ev.total_bytes > 0
+          ? Math.min(100, Math.round((ev.transferred_bytes / ev.total_bytes) * 100))
+          : 0;
+      const done = formatBytesUi(ev.transferred_bytes);
+      const total = formatBytesUi(ev.total_bytes);
+      return ev.direction === "inbound"
+        ? t("clipboardProgressIn", { pct, done, total })
+        : t("clipboardProgressOut", { pct, done, total });
+    }
+    if (ev.kind === "offer_pending") {
+      const size = formatBytesUi(ev.total_bytes);
+      return ev.direction === "inbound"
+        ? t("clipboardOfferIn", { count: ev.file_count, size, name: ev.label })
+        : t("clipboardOfferOut", { count: ev.file_count, size, name: ev.label });
+    }
+    return ev.label;
+  }
 
   sharpnessModeRef.current = sharpnessMode;
 
@@ -754,8 +1219,22 @@ export function RemoteViewer() {
               actual_kbps?: number;
               target_kbps?: number;
               rtt_ms?: number;
+              active?: boolean;
+              reason?: string;
               message?: string;
             };
+            if (msg.type === "privacy_screen_state") {
+              const active = Boolean(msg.active);
+              setPrivacyActive(active);
+              if (active && msg.reason === "enabled") {
+                showPrivacyNotice(t("privacyEnabledToast"));
+              } else if (!active && msg.reason === "local_hotkey") {
+                showPrivacyNotice(t("privacyExitedLocal"));
+              } else if (msg.reason === "error") {
+                showPrivacyNotice(t("privacyError", { msg: msg.message || "unknown" }));
+              }
+              return;
+            }
             if (msg.type === "ping") {
               if (typeof msg.ts_ms === "number" && ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ type: "pong", ts_ms: msg.ts_ms }));
@@ -876,6 +1355,7 @@ export function RemoteViewer() {
 
       ws.onclose = () => {
         if (!closed) {
+          setPrivacyActive(false);
           setConnState("closed");
         }
       };
@@ -939,15 +1419,33 @@ export function RemoteViewer() {
   }
 
   useEffect(() => {
+    const isLocalInputFocused = (evTarget: EventTarget | null) => {
+      const el = (evTarget as HTMLElement | null) ?? (document.activeElement as HTMLElement | null);
+      if (!el) return false;
+      return (
+        el.tagName === "SELECT" ||
+        el.tagName === "INPUT" ||
+        el.tagName === "TEXTAREA" ||
+        el.isContentEditable
+      );
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
+      if (ocrSelectingRef.current) {
+        if (e.code === "Escape") {
+          e.preventDefault();
+          setOcrSelecting(false);
+          setOcrDrag(null);
+        }
+        return;
+      }
       if (e.ctrlKey && e.altKey && e.code === "KeyG") {
         e.preventDefault();
         toggleGameMode();
         return;
       }
       if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === "SELECT" || target.tagName === "INPUT")) return;
+      if (isLocalInputFocused(e.target)) return;
       const mapped = mapKeyboardVk(e);
       if (!mapped) return;
       e.preventDefault();
@@ -955,9 +1453,9 @@ export function RemoteViewer() {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if (ocrSelectingRef.current) return;
       if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === "SELECT" || target.tagName === "INPUT")) return;
+      if (isLocalInputFocused(e.target)) return;
       const mapped = mapKeyboardVk(e);
       if (!mapped) return;
       e.preventDefault();
@@ -1111,6 +1609,9 @@ export function RemoteViewer() {
     try {
       wsRef.current?.close();
     } catch {}
+    try {
+      termWsRef.current?.close();
+    } catch {}
     await api.disconnectSession();
     await api.closeCurrentWindow();
   }
@@ -1161,6 +1662,58 @@ export function RemoteViewer() {
         </div>
 
         <div className="viewer-controls">
+          <button
+            type="button"
+            className={`toolbar-btn ${clipboardEnabled ? "active" : ""}`}
+            onClick={() => void toggleClipboardSync()}
+            title={t("clipboardSyncTitle")}
+          >
+            <Clipboard size={14} />
+            <span className="btn-label-collapsible">{t("clipboardSync")}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`toolbar-btn ${privacyActive ? "active" : ""}`}
+            disabled={connState !== "streaming"}
+            onClick={togglePrivacyScreen}
+            title={t("privacyScreenTitle")}
+          >
+            {privacyActive ? <EyeOff size={14} /> : <Eye size={14} />}
+            <span className="btn-label-collapsible">
+              {privacyActive ? t("privacyScreenOn") : t("privacyScreen")}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className={`toolbar-btn ${ocrSelecting || ocrResult ? "active" : ""}`}
+            disabled={connState !== "streaming" || ocrBusy}
+            onClick={() => {
+              if (ocrSelecting) {
+                setOcrSelecting(false);
+                setOcrDrag(null);
+              } else {
+                startOcrSelection();
+              }
+            }}
+            title={t("ocrBtnTitle")}
+          >
+            <ScanText size={14} />
+            <span className="btn-label-collapsible">{t("ocrBtn")}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`toolbar-btn ${terminalOpen ? "active" : ""}`}
+            disabled={connState !== "streaming"}
+            onClick={() => setTerminalOpen((prev) => !prev)}
+            title={t("terminalBtnTitle")}
+          >
+            <Terminal size={14} />
+            <span className="btn-label-collapsible">{t("terminalBtn")}</span>
+          </button>
+
           <button
             type="button"
             className={`toolbar-btn ${gameMode ? "active" : ""}`}
@@ -1267,6 +1820,238 @@ export function RemoteViewer() {
           <div className="viewer-game-toast">
             <Gamepad2 size={15} />
             <span>{t("gameModeHint")}</span>
+          </div>
+        )}
+
+        {privacyToast && (
+          <div className="viewer-game-toast" style={{ top: showGameHint ? 56 : 18 }}>
+            <EyeOff size={15} />
+            <span>{privacyToast}</span>
+          </div>
+        )}
+
+        {ocrSelecting && (
+          <div
+            className="viewer-ocr-overlay"
+            onMouseDown={handleOcrMouseDown}
+            onMouseMove={handleOcrMouseMove}
+            onMouseUp={handleOcrMouseUp}
+          >
+            <div
+              className="viewer-ocr-banner"
+              onMouseDown={(e) => e.stopPropagation()}
+              onMouseUp={(e) => e.stopPropagation()}
+            >
+              <ScanText size={14} style={{ color: "#38bdf8" }} />
+              <span>{t("ocrSelectHint")}</span>
+              <button
+                type="button"
+                className="toolbar-btn active"
+                onClick={() => void runOcrCapture()}
+              >
+                {t("ocrFullScreen")}
+              </button>
+              <button
+                type="button"
+                className="toolbar-btn"
+                onClick={() => {
+                  setOcrSelecting(false);
+                  setOcrDrag(null);
+                }}
+              >
+                {t("ocrCancel")}
+              </button>
+            </div>
+            {ocrDrag && (
+              <div
+                className="viewer-ocr-selection-box"
+                style={{
+                  left: Math.min(ocrDrag.startX, ocrDrag.curX),
+                  top: Math.min(ocrDrag.startY, ocrDrag.curY),
+                  width: Math.abs(ocrDrag.curX - ocrDrag.startX),
+                  height: Math.abs(ocrDrag.curY - ocrDrag.startY),
+                }}
+              />
+            )}
+          </div>
+        )}
+
+        {(ocrBusy || ocrResult || ocrError) && (
+          <div className="viewer-ocr-panel" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="viewer-ocr-panel-head">
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <ScanText size={14} style={{ color: "#38bdf8" }} />
+                {t("ocrTitle")}
+                {ocrResult && (
+                  <span className="viewer-ocr-meta">
+                    {t("ocrMeta", {
+                      lang: ocrResult.language,
+                      lines: ocrResult.line_count,
+                      ms: ocrResult.elapsed_ms,
+                    })}
+                  </span>
+                )}
+              </span>
+              <button
+                type="button"
+                className="toolbar-btn"
+                onClick={() => {
+                  setOcrResult(null);
+                  setOcrError(null);
+                }}
+                title={t("ocrCancel")}
+              >
+                <X size={13} />
+              </button>
+            </div>
+
+            {ocrBusy ? (
+              <div style={{ fontSize: 12, color: "#cbd5e1", padding: "12px 4px" }}>
+                {t("ocrRecognizing")}
+              </div>
+            ) : ocrError ? (
+              <div style={{ fontSize: 12, color: "#fca5a5", padding: "6px 2px" }}>{ocrError}</div>
+            ) : (
+              <textarea
+                className="viewer-ocr-textarea"
+                value={ocrResult?.text || ""}
+                placeholder={t("ocrEmpty")}
+                onChange={(e) =>
+                  setOcrResult((prev) => (prev ? { ...prev, text: e.target.value } : prev))
+                }
+              />
+            )}
+
+            {!ocrBusy && (
+              <div className="viewer-ocr-actions">
+                <button type="button" className="toolbar-btn" onClick={startOcrSelection}>
+                  <ScanText size={13} />
+                  {t("ocrReselect")}
+                </button>
+                {ocrResult?.text && (
+                  <button
+                    type="button"
+                    className="toolbar-btn active"
+                    onClick={() => void handleCopyOcrText()}
+                  >
+                    {ocrCopied ? <Check size={13} /> : <Copy size={13} />}
+                    {ocrCopied ? t("ocrCopied") : t("ocrCopyBtn")}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {terminalOpen && (
+          <div className="viewer-terminal-drawer" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="viewer-terminal-head">
+              <div className="viewer-terminal-head-left">
+                <Terminal size={14} style={{ color: "#38bdf8" }} />
+                <span>{t("terminalTitle")}</span>
+                <span className="viewer-ocr-meta">
+                  {terminalStatus === "connecting"
+                    ? t("terminalConnecting")
+                    : terminalStatus === "ready"
+                      ? "PowerShell UTF-8"
+                      : t("terminalDisconnected")}
+                </span>
+              </div>
+              <div className="viewer-terminal-head-actions">
+                <button
+                  type="button"
+                  className="toolbar-btn"
+                  onClick={handleInterruptTerminal}
+                  disabled={terminalStatus !== "ready"}
+                >
+                  {t("terminalInterrupt")}
+                </button>
+                <button
+                  type="button"
+                  className="toolbar-btn"
+                  onClick={() => setTerminalChunks([])}
+                >
+                  {t("terminalClear")}
+                </button>
+                <button
+                  type="button"
+                  className="toolbar-btn"
+                  onClick={() => setTerminalOpen(false)}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+
+            <div className="viewer-terminal-output" ref={termOutRef}>
+              {terminalChunks.map((c) => (
+                <span key={c.id} className={`viewer-terminal-chunk ${c.stream}`}>
+                  {c.text}
+                </span>
+              ))}
+            </div>
+
+            <form className="viewer-terminal-input-row" onSubmit={handleSendTerminalCommand}>
+              <span className="viewer-terminal-prompt">PS&gt;</span>
+              <input
+                ref={termInputRef}
+                type="text"
+                className="viewer-terminal-input"
+                value={terminalInput}
+                onChange={(e) => setTerminalInput(e.target.value)}
+                onKeyDown={handleTerminalInputKeyDown}
+                placeholder={t("terminalPlaceholder")}
+                disabled={terminalStatus !== "ready"}
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <button
+                type="submit"
+                className="toolbar-btn active"
+                disabled={terminalStatus !== "ready"}
+              >
+                {t("terminalSend")}
+              </button>
+            </form>
+          </div>
+        )}
+
+        {clipToast && (
+          <div className="viewer-clip-toast">
+            <div className="viewer-clip-toast-row">
+              <Clipboard size={15} style={{ flexShrink: 0, color: "#38bdf8" }} />
+              <span>{renderClipToastMessage(clipToast)}</span>
+            </div>
+            {clipToast.kind === "progress" && clipToast.total_bytes > 0 && (
+              <div className="viewer-clip-progress">
+                <div
+                  className="viewer-clip-progress-bar"
+                  style={{
+                    width: `${Math.min(100, Math.round((clipToast.transferred_bytes / clipToast.total_bytes) * 100))}%`,
+                  }}
+                />
+              </div>
+            )}
+            {clipToast.kind === "offer_pending" && clipToast.offer_id && (
+              <div className="viewer-clip-toast-actions">
+                <button
+                  type="button"
+                  className="toolbar-btn active"
+                  onClick={() => void handleAcceptClipOffer(clipToast.offer_id!)}
+                >
+                  {clipToast.direction === "inbound"
+                    ? t("clipboardAcceptIn")
+                    : t("clipboardAcceptOut")}
+                </button>
+                <button
+                  type="button"
+                  className="toolbar-btn"
+                  onClick={() => void handleDismissClipOffer(clipToast.offer_id!)}
+                >
+                  {t("clipboardDismiss")}
+                </button>
+              </div>
+            )}
           </div>
         )}
 

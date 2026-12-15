@@ -192,3 +192,27 @@ export interface StreamConnectResult {
 }
 
 export type QualityMode = "auto" | "ultra" | "high" | "balanced" | "smooth";
+
+export interface ClipboardUiEvent {
+  kind:
+    | "synced_text"
+    | "synced_image"
+    | "synced_files"
+    | "progress"
+    | "offer_pending"
+    | "error"
+    | "loopback_skipped";
+  direction: "inbound" | "outbound" | "system";
+  offer_id: string | null;
+  file_count: number;
+  total_bytes: number;
+  transferred_bytes: number;
+  label: string;
+}
+
+export interface OcrRecognitionResult {
+  text: string;
+  language: string;
+  line_count: number;
+  elapsed_ms: number;
+}

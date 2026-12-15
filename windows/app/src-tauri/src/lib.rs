@@ -1,3 +1,4 @@
+mod ocr;
 mod pipe_client;
 
 use std::sync::Arc;
@@ -11,12 +12,18 @@ use freedesk_core::connection::prepare_native_stream;
 use freedesk_core::model::{DisplayReport, StreamConnectResult};
 use freedesk_core::session::{apply_pairing_status, ActiveTempPairing};
 use freedesk_core::DEFAULT_API_BASE_URL;
+use freedesk_windows_clipboard::sync_engine::{
+    run_clipboard_sync, ClipboardCommand, ClipboardSyncConfig,
+};
+use freedesk_windows_clipboard::{
+    default_controller_staging_dir, local_machine_fingerprint, ClipboardUiEvent,
+};
 use freedesk_windows_ipc::{DaemonStatus, IpcRequest, IpcResponse, RuntimeStatus, UpdateStatus};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use tokio::sync::RwLock;
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tokio::sync::{mpsc, RwLock};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AppBootstrapState {
@@ -48,6 +55,7 @@ pub struct AppState {
     api: ApiClient,
     fallback: Arc<RwLock<Option<FallbackSession>>>,
     active_pairing: Arc<RwLock<Option<ActiveTempPairing>>>,
+    active_clipboard: Arc<RwLock<Option<mpsc::UnboundedSender<ClipboardCommand>>>>,
 }
 
 impl AppState {
@@ -58,6 +66,7 @@ impl AppState {
             api: ApiClient::new(base),
             fallback: Arc::new(RwLock::new(None)),
             active_pairing: Arc::new(RwLock::new(None)),
+            active_clipboard: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -668,9 +677,134 @@ async fn start_remote_control(
     .await
 }
 
+async fn stop_active_clipboard_sync(
+    slot: &Arc<RwLock<Option<mpsc::UnboundedSender<ClipboardCommand>>>>,
+) {
+    let prev = { slot.write().await.take() };
+    if let Some(tx) = prev {
+        let _ = tx.send(ClipboardCommand::Stop);
+    }
+}
+
+async fn start_controller_clipboard_sync(
+    app: AppHandle,
+    slot: Arc<RwLock<Option<mpsc::UnboundedSender<ClipboardCommand>>>>,
+    target_ip: String,
+    stream_port: u16,
+    mesh_secret: String,
+) {
+    stop_active_clipboard_sync(&slot).await;
+
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<ClipboardCommand>();
+    {
+        let mut guard = slot.write().await;
+        *guard = Some(cmd_tx);
+    }
+
+    let ws_url = format!(
+        "ws://{}:{}/clipboard?secret={}",
+        target_ip,
+        stream_port,
+        url_encode_component(&mesh_secret)
+    );
+
+    tauri::async_runtime::spawn(async move {
+        let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<ClipboardUiEvent>();
+        let emit_app = app.clone();
+        let emit_task = tauri::async_runtime::spawn(async move {
+            while let Some(ev) = ui_rx.recv().await {
+                let _ = emit_app.emit_to("viewer", "clipboard-event", &ev);
+            }
+        });
+
+        let mut cmd_rx = cmd_rx;
+        for attempt in 0..5 {
+            match tokio_tungstenite::connect_async(&ws_url).await {
+                Ok((ws_stream, _)) => {
+                    let _ = run_clipboard_sync(
+                        ws_stream,
+                        ClipboardSyncConfig {
+                            role: "controller".to_string(),
+                            machine_id: local_machine_fingerprint(),
+                            staging_root: default_controller_staging_dir(),
+                            initial_enabled: true,
+                        },
+                        Some(ui_tx),
+                        cmd_rx,
+                    )
+                    .await;
+                    break;
+                }
+                Err(e) => {
+                    if attempt == 4 {
+                        eprintln!("Clipboard sync channel connect failed ({ws_url}): {e}");
+                        break;
+                    }
+                    let mut stopped = false;
+                    while let Ok(cmd) = cmd_rx.try_recv() {
+                        if matches!(cmd, ClipboardCommand::Stop) {
+                            stopped = true;
+                            break;
+                        }
+                    }
+                    if stopped {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                }
+            }
+        }
+        emit_task.abort();
+    });
+}
+
+#[tauri::command]
+async fn set_clipboard_sync_enabled(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let tx = { state.active_clipboard.read().await.clone() };
+    if let Some(tx) = tx {
+        let _ = tx.send(ClipboardCommand::SetEnabled(enabled));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn accept_clipboard_offer(
+    offer_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let tx = { state.active_clipboard.read().await.clone() };
+    if let Some(tx) = tx {
+        let _ = tx.send(ClipboardCommand::AcceptOffer(offer_id));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn dismiss_clipboard_offer(
+    offer_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let tx = { state.active_clipboard.read().await.clone() };
+    if let Some(tx) = tx {
+        let _ = tx.send(ClipboardCommand::DismissOffer(offer_id));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn recognize_image_ocr(png_bytes: Vec<u8>) -> Result<ocr::OcrRecognitionResult, String> {
+    tokio::task::spawn_blocking(move || ocr::recognize_png_bytes(&png_bytes))
+        .await
+        .map_err(|e| format!("OCR task join error: {e}"))?
+}
+
 #[tauri::command]
 async fn open_remote_viewer(
     app: AppHandle,
+    state: State<'_, AppState>,
     target_ip: String,
     stream_port: u16,
     mesh_secret: String,
@@ -727,9 +861,23 @@ async fn open_remote_viewer(
         target: Some(target_name.clone()),
     })
     .await;
-    window.on_window_event(|event| {
+
+    // Start independent bidirectional shared clipboard channel (text + images + files)
+    let clip_slot = Arc::clone(&state.active_clipboard);
+    start_controller_clipboard_sync(
+        app.clone(),
+        Arc::clone(&clip_slot),
+        target_ip,
+        stream_port,
+        mesh_secret,
+    )
+    .await;
+
+    window.on_window_event(move |event| {
         if let tauri::WindowEvent::Destroyed = event {
-            tauri::async_runtime::spawn(async {
+            let slot_cleanup = Arc::clone(&clip_slot);
+            tauri::async_runtime::spawn(async move {
+                stop_active_clipboard_sync(&slot_cleanup).await;
                 let _ = pipe_client::send_request(&IpcRequest::SetControllingTarget { target: None })
                     .await;
             });
@@ -786,6 +934,7 @@ async fn set_viewer_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -
 
 #[tauri::command]
 async fn disconnect_session(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    stop_active_clipboard_sync(&state.active_clipboard).await;
     let _ = pipe_client::send_request(&IpcRequest::SetControllingTarget { target: None }).await;
     let _ = pipe_client::send_request(&IpcRequest::DisconnectSession).await;
     let active = {
@@ -1227,6 +1376,10 @@ pub fn run() {
             check_update_now,
             start_remote_control,
             open_remote_viewer,
+            set_clipboard_sync_enabled,
+            accept_clipboard_offer,
+            dismiss_clipboard_offer,
+            recognize_image_ocr,
             fit_viewer_window,
             set_viewer_fullscreen,
             disconnect_session,

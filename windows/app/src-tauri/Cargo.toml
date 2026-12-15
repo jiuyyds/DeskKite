@@ -2,7 +2,7 @@
 
 [package]
 name = "freedesk-app"
-version = "0.2.1"
+version = "0.2.4"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
@@ -11,9 +11,21 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 freedesk-core = { path = "../../../core" }
+freedesk-windows-clipboard = { path = "../../clipboard" }
 freedesk-windows-ipc = { path = "../../ipc" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = ["tray-icon"] }
 tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+  "Foundation",
+  "Foundation_Collections",
+  "Globalization",
+  "Graphics_Imaging",
+  "Media_Ocr",
+  "Storage_Streams",
+] }

@@ -86,3 +86,10 @@ foreach ($item in $installers) {
   $mb = [Math]::Round($item.Length / 1MB, 2)
   Write-Host "$($item.FullName) ($mb MB)"
 }
+
+# 5. Run automated release & rollback verification
+Write-Host "Running windows/scripts/verify-release.ps1..."
+& (Join-Path $PSScriptRoot "verify-release.ps1") -RequireInstaller
+if ($LASTEXITCODE -ne 0) {
+  throw "verify-release.ps1 failed ($LASTEXITCODE)"
+}

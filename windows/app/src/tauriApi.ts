@@ -5,6 +5,7 @@ import type {
   DaemonStatus,
   DeviceRecord,
   DisplayReport,
+  OcrRecognitionResult,
   OtpSentResult,
   QualityMode,
   RuntimeStatus,
@@ -69,6 +70,14 @@ export const api = {
     }),
   setViewerFullscreen: (fullscreen: boolean) =>
     invoke<void>("set_viewer_fullscreen", { fullscreen }),
+  setClipboardSyncEnabled: (enabled: boolean) =>
+    invoke<void>("set_clipboard_sync_enabled", { enabled }),
+  acceptClipboardOffer: (offerId: string) =>
+    invoke<void>("accept_clipboard_offer", { offerId }),
+  dismissClipboardOffer: (offerId: string) =>
+    invoke<void>("dismiss_clipboard_offer", { offerId }),
+  recognizeImageOcr: (pngBytes: number[]) =>
+    invoke<OcrRecognitionResult>("recognize_image_ocr", { pngBytes }),
   sendEmailOtp: (email: string) => invoke<OtpSentResult>("send_email_otp", { email }),
   loginWithOtp: (email: string, code: string, deviceName: string | null) =>
     invoke<DaemonStatus>("login_with_otp", { email, code, deviceName }),

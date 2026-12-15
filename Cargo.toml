@@ -1,19 +1,21 @@
 [workspace]
 resolver = "2"
-members = ["core", "windows/ipc", "windows/daemon"]
+members = ["core", "windows/ipc", "windows/clipboard", "windows/daemon"]
 default-members = ["core"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.4"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 freedesk-core = { path = "core" }
 freedesk-windows-ipc = { path = "windows/ipc" }
+freedesk-windows-clipboard = { path = "windows/clipboard" }
 aes = "0.8"
 futures-util = "0.3"
 hex = "0.4"
+png = "0.17"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

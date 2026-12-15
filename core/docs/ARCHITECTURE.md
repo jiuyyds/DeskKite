@@ -18,17 +18,18 @@
 
 | 位置 | 平台职责 |
 | --- | --- |
-| [windows/app](../../windows/app) | Tauri、React、窗口与托盘、WebCodecs 播放和键鼠事件转换 |
+| [windows/app](../../windows/app) | Tauri、React、窗口与托盘、WebCodecs 播放、WinRT 离线 OCR 和键鼠事件转换 |
+| [windows/clipboard](../../windows/clipboard) | Windows 双向剪贴板引擎（Win32 监听、DIB/PNG 无损编解码、文件分块同步） |
 | [windows/ipc](../../windows/ipc) | 本机应用与守护服务之间的命名管道协议 |
-| [windows/daemon](../../windows/daemon) | 服务生命周期、网络进程、网关、DXGI/GDI 采集、Media Foundation 编码和系统输入 |
+| [windows/daemon](../../windows/daemon) | 服务生命周期、网络进程、网关、DXGI/GDI 采集、Media Foundation 编码、隐私屏防窥、远程终端和系统输入 |
 | [mac](../../mac/README.md)、[ios](../../ios/README.md)、[android](../../android/README.md)、[linux](../../linux/README.md) | 对接各自的界面、权限、网络、音视频和输入接口 |
 
 ## 互通与验证
 
-现有串流使用 v0.2.1 消息格式。视频包采用 14 字节小端头和 Annex B 负载，键值沿用现有虚拟键编码，各平台负责本机键值转换。协议扩展应兼容缺失的可选字段，并补充旧版报文测试。设备心跳按系统和处理器架构匹配更新，旧 Windows 客户端缺省架构按 x64 处理。
+现有串流兼容 v0.2.1 消息格式，并在 `core/src/protocol` 中扩展了隐私屏控制（`set_privacy_screen` / `privacy_screen_state`）、独立 `/clipboard` 双向剪贴板通道与 `/terminal` 远程命令通道。视频包采用 14 字节小端头和 Annex B 负载，键值沿用现有虚拟键编码，各平台负责本机键值转换。协议扩展应兼容缺失的可选字段，并补充旧版报文测试。设备心跳按系统和处理器架构匹配更新，旧 Windows 客户端缺省架构按 x64 处理。
 
 - 在仓库根目录运行 `cargo test --locked -p freedesk-core -p freedesk-windows-ipc` 验证公共协议、连接和 Windows 本地通信。
-- 在 Windows 运行 `windows/scripts/build-installer.ps1` 构建目标平台。详见[构建步骤](../../README.md#build)。
+- 在 Windows 运行 `windows/scripts/build-installer.ps1` 构建目标平台并自动执行 `windows/scripts/verify-release.ps1` 校验。详见[构建步骤](../../README.md#build)。
 - 服务端的本地 D1 初始化和 API 测试见[服务端说明](../server/README.md)。
 
 早期 Moonlight / Apollo 方案存档于 [v1 技术设计](ARCHITECTURE-v1.md)。

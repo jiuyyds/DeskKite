@@ -8,10 +8,15 @@ use freedesk_core::protocol::control::{clamp_fps, parse_query_params};
 use freedesk_core::protocol::scale::{
     bgra_to_nv12_scaled, clamp_max_height, clamp_max_width, resolve_target_dimensions,
 };
+use freedesk_core::protocol::terminal::TerminalServerMsg;
 use freedesk_core::protocol::{
     AbrController, ControlCommand, HelloPayload, ServerMessage, StreamOptions, VideoPacket,
     DEFAULT_STREAM_PORT,
 };
+use freedesk_windows_clipboard::sync_engine::{
+    run_clipboard_sync, ClipboardCommand, ClipboardSyncConfig,
+};
+use freedesk_windows_clipboard::{default_host_staging_dir, local_machine_fingerprint};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -25,6 +30,8 @@ use crate::host_gateway::gateway_port;
 use crate::native_stream::capture::{CaptureRect, DesktopCapturer};
 use crate::native_stream::encoder::H264Encoder;
 use crate::native_stream::input::handle_input_packet;
+use crate::native_stream::privacy::{PrivacyCurtainHandle, PrivacyStateEvent};
+use crate::native_stream::terminal::run_terminal_session;
 
 pub const STREAM_CONTROL_PORT: u16 = 48192;
 
@@ -134,6 +141,8 @@ pub async fn run_capture_agent() -> Result<(), String> {
 
     let active_session: Arc<StdMutex<Option<ActiveSessionHandle>>> =
         Arc::new(StdMutex::new(None));
+    let active_clipboard: Arc<StdMutex<Option<mpsc::UnboundedSender<ClipboardCommand>>>> =
+        Arc::new(StdMutex::new(None));
     let encoder_label: Arc<StdMutex<String>> =
         Arc::new(StdMutex::new(probe_encoder_label_once()));
     info!(
@@ -142,9 +151,10 @@ pub async fn run_capture_agent() -> Result<(), String> {
     );
 
     let ctrl_active = Arc::clone(&active_session);
+    let ctrl_clip = Arc::clone(&active_clipboard);
     let ctrl_enc = Arc::clone(&encoder_label);
     tokio::spawn(async move {
-        if let Err(e) = run_control_server(ctrl_port, ctrl_active, ctrl_enc).await {
+        if let Err(e) = run_control_server(ctrl_port, ctrl_active, ctrl_clip, ctrl_enc).await {
             warn!("Capture control server stopped: {e}");
         }
     });
@@ -165,9 +175,10 @@ pub async fn run_capture_agent() -> Result<(), String> {
         let _ = stream.set_nodelay(true);
 
         let active_ref = Arc::clone(&active_session);
+        let clip_ref = Arc::clone(&active_clipboard);
         let enc_ref = Arc::clone(&encoder_label);
         tokio::spawn(async move {
-            if let Err(e) = handle_stream_client(stream, active_ref, enc_ref).await {
+            if let Err(e) = handle_stream_client(stream, active_ref, clip_ref, enc_ref).await {
                 warn!("stream client ({peer}) ended: {e}");
             }
         });
@@ -181,6 +192,7 @@ fn probe_encoder_label_once() -> String {
 async fn run_control_server(
     ctrl_port: u16,
     active_session: Arc<StdMutex<Option<ActiveSessionHandle>>>,
+    active_clipboard: Arc<StdMutex<Option<mpsc::UnboundedSender<ClipboardCommand>>>>,
     encoder_label: Arc<StdMutex<String>>,
 ) -> Result<(), String> {
     let listener = TcpListener::bind(format!("127.0.0.1:{ctrl_port}"))
@@ -192,6 +204,7 @@ async fn run_control_server(
             continue;
         };
         let active = Arc::clone(&active_session);
+        let clip = Arc::clone(&active_clipboard);
         let enc = Arc::clone(&encoder_label);
         tokio::spawn(async move {
             let mut buf = [0u8; 2048];
@@ -221,6 +234,7 @@ async fn run_control_server(
                 let _ = sock.write_all(resp.as_bytes()).await;
             } else if method == "POST" && path == "/internal/disconnect" {
                 cancel_current_session(&active);
+                stop_active_clipboard(&clip);
                 let body = r#"{"ok":true}"#;
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -231,6 +245,40 @@ async fn run_control_server(
             }
         });
     }
+}
+
+fn stop_active_clipboard(
+    active_clipboard: &Arc<StdMutex<Option<mpsc::UnboundedSender<ClipboardCommand>>>>,
+) {
+    if let Ok(mut guard) = active_clipboard.lock() {
+        if let Some(prev) = guard.take() {
+            let _ = prev.send(ClipboardCommand::Stop);
+        }
+    }
+}
+
+async fn verify_clipboard_secret_with_gateway(secret: &str) -> Result<(), String> {
+    if let Ok(dev) = std::env::var("FREEDESK_DEV_MESH_SECRET") {
+        if !dev.is_empty() && dev == secret {
+            return Ok(());
+        }
+    }
+    let gw = gateway_port();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let res = client
+        .post(format!("http://127.0.0.1:{gw}/internal/verify-clipboard-secret"))
+        .json(&serde_json::json!({ "secret": secret }))
+        .send()
+        .await
+        .map_err(|e| format!("verify-clipboard-secret failed: {e}"))?;
+    if !res.status().is_success() {
+        return Err(format!("clipboard auth rejected ({})", res.status().as_u16()));
+    }
+    Ok(())
 }
 
 fn cancel_current_session(active_session: &Arc<StdMutex<Option<ActiveSessionHandle>>>) {
@@ -296,13 +344,16 @@ async fn notify_session_ended() {
 async fn handle_stream_client(
     stream: TcpStream,
     active_session: Arc<StdMutex<Option<ActiveSessionHandle>>>,
+    active_clipboard: Arc<StdMutex<Option<mpsc::UnboundedSender<ClipboardCommand>>>>,
     encoder_label: Arc<StdMutex<String>>,
 ) -> Result<(), String> {
     let mut query_map: HashMap<String, String> = HashMap::new();
+    let mut req_path = String::new();
 
     let ws_stream = tokio_tungstenite::accept_hdr_async(
         stream,
         |req: &Request, resp: Response| -> Result<Response, tokio_tungstenite::tungstenite::http::Response<Option<String>>> {
+            req_path = req.uri().path().to_string();
             if let Some(q) = req.uri().query() {
                 query_map = parse_query_params(q);
             }
@@ -321,6 +372,47 @@ async fn handle_stream_client(
     .map_err(|e| format!("websocket handshake failed: {e}"))?;
 
     let secret = query_map.get("secret").cloned().unwrap_or_default();
+
+    // Dedicated independent WebSocket channel for bidirectional shared clipboard (text + image + files)
+    if req_path == "/clipboard" {
+        if let Err(e) = verify_clipboard_secret_with_gateway(&secret).await {
+            let mut ws_stream = ws_stream;
+            let _ = ws_stream.close(None).await;
+            return Err(e);
+        }
+        stop_active_clipboard(&active_clipboard);
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        if let Ok(mut guard) = active_clipboard.lock() {
+            *guard = Some(cmd_tx);
+        }
+        return run_clipboard_sync(
+            ws_stream,
+            ClipboardSyncConfig {
+                role: "host".to_string(),
+                machine_id: local_machine_fingerprint(),
+                staging_root: default_host_staging_dir(),
+                initial_enabled: true,
+            },
+            None,
+            cmd_rx,
+        )
+        .await;
+    }
+
+    // Dedicated independent WebSocket channel for interactive PowerShell remote terminal
+    if req_path == "/terminal" {
+        if let Err(e) = verify_clipboard_secret_with_gateway(&secret).await {
+            let mut ws_stream = ws_stream;
+            if let Ok(err_msg) = serde_json::to_string(&TerminalServerMsg::Error {
+                message: e.clone(),
+            }) {
+                let _ = ws_stream.send(Message::Text(err_msg.into())).await;
+            }
+            let _ = ws_stream.close(None).await;
+            return Err(e);
+        }
+        return run_terminal_session(ws_stream).await;
+    }
     let controller = query_map
         .get("controller")
         .cloned()
@@ -367,6 +459,7 @@ async fn handle_stream_client(
     let capture_rect = Arc::new(SharedCaptureRect::new());
     let session_start = Instant::now();
     let (tx, mut rx) = mpsc::channel::<OutboundMsg>(8);
+    let ctrl_out_tx = tx.clone();
     let worker_stop = Arc::clone(&stop_flag);
     let worker_cfg = Arc::clone(&cfg);
     let worker_enc = Arc::clone(&encoder_label);
@@ -416,10 +509,23 @@ async fn handle_stream_client(
         let _ = ws_sink.close().await;
     });
 
+    let mut privacy_curtain: Option<PrivacyCurtainHandle> = None;
+    let (priv_state_tx, mut priv_state_rx) = mpsc::unbounded_channel::<PrivacyStateEvent>();
+
     loop {
         tokio::select! {
             _ = stop_notify.notified() => {
                 break;
+            }
+            Some(ev) = priv_state_rx.recv() => {
+                if !ev.active {
+                    privacy_curtain = None;
+                }
+                let _ = ctrl_out_tx.try_send(OutboundMsg::Text(ServerMessage::PrivacyScreenState {
+                    active: ev.active,
+                    reason: ev.reason.to_string(),
+                    message: None,
+                }));
             }
             incoming = ws_source.next() => {
                 match incoming {
@@ -435,6 +541,39 @@ async fn handle_stream_client(
                                 ControlCommand::FallbackH264 => {
                                     if cfg.prefer_hevc.swap(false, Ordering::SeqCst) {
                                         cfg.reinit_needed.store(true, Ordering::SeqCst);
+                                    }
+                                }
+                                ControlCommand::SetPrivacyScreen { enabled } => {
+                                    if enabled {
+                                        if privacy_curtain.is_none() {
+                                            match PrivacyCurtainHandle::start(
+                                                Arc::clone(&stop_flag),
+                                                priv_state_tx.clone(),
+                                            ) {
+                                                Ok(handle) => {
+                                                    privacy_curtain = Some(handle);
+                                                }
+                                                Err(err_msg) => {
+                                                    let _ = ctrl_out_tx.try_send(OutboundMsg::Text(
+                                                        ServerMessage::PrivacyScreenState {
+                                                            active: false,
+                                                            reason: "error".to_string(),
+                                                            message: Some(err_msg),
+                                                        },
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                    } else if let Some(mut handle) = privacy_curtain.take() {
+                                        handle.stop();
+                                    } else {
+                                        let _ = ctrl_out_tx.try_send(OutboundMsg::Text(
+                                            ServerMessage::PrivacyScreenState {
+                                                active: false,
+                                                reason: "remote_off".to_string(),
+                                                message: None,
+                                            },
+                                        ));
                                     }
                                 }
                                 ControlCommand::Pong { ts_ms } => {
@@ -489,6 +628,7 @@ async fn handle_stream_client(
     }
 
     stop_flag.store(true, Ordering::SeqCst);
+    drop(privacy_curtain);
     // Abort send_task BEFORE joining capture_thread so dropping rx immediately unblocks any blocking_send.
     send_task.abort();
     let _ = capture_thread.join();

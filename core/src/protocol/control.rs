@@ -21,6 +21,9 @@ pub enum ControlCommand {
         #[serde(skip_serializing_if = "Option::is_none")]
         recv_fps: Option<u32>,
     },
+    SetPrivacyScreen {
+        enabled: bool,
+    },
     Config(StreamConfig),
 }
 
@@ -58,6 +61,12 @@ pub enum ServerMessage {
     },
     Error {
         message: String,
+    },
+    PrivacyScreenState {
+        active: bool,
+        reason: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
     },
 }
 
@@ -195,6 +204,8 @@ mod tests {
             json!({"type":"telemetry","actual_kbps":1203,"target_kbps":1600,
                 "rtt_ms":28,"codec":"HEVC","encoder":"MFT","fps":30}),
             json!({"type":"error","message":"disconnected"}),
+            json!({"type":"privacy_screen_state","active":true,"reason":"enabled"}),
+            json!({"type":"privacy_screen_state","active":false,"reason":"error","message":"failed"}),
         ] {
             let msg = serde_json::from_value::<ServerMessage>(json.clone()).unwrap();
             assert_eq!(serde_json::to_value(msg).unwrap(), json);
@@ -204,6 +215,7 @@ mod tests {
             json!({"type":"client_stats","decode_queue":1,"recv_fps":31}),
             json!({"type":"request_keyframe"}),
             json!({"type":"fallback_h264"}),
+            json!({"type":"set_privacy_screen","enabled":true}),
             json!({"type":"config","auto_abr":false}),
             json!({"type":"config","max_width":0,"max_height":0,"bitrate_kbps":6000,
                 "fps":60,"auto_abr":true,"user_res_locked":false}),
