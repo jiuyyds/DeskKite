@@ -1,13 +1,60 @@
-node_modules/
-.wrangler/
-.dev.vars
-dist/
+# Cargo 工作区及独立工程的编译输出。保留所有 Cargo.lock。
 target/
+
+# Node、Vite 和 Wrangler 本地依赖与缓存。保留 package-lock.json。
+node_modules/
+dist/
+.wrangler/
+*.tsbuildinfo
+
+# Windows 打包脚本下载和复制的运行时
+/windows/runtime/
+/windows/app/src-tauri/gen/
+/windows/app/src-tauri/bundle-resources/
+
+# 迁移前已检出的工作目录可能保留旧版运行时和打包缓存
+/runtime/
+/app/src-tauri/gen/
+/app/src-tauri/bundle-resources/
+
+# 本地配置、凭据、日志和工具缓存
+.codex/
+.DS_Store
 *.log
-app/node_modules/
-app/dist/
-app/src-tauri/target/
-app/src-tauri/gen/
-app/src-tauri/bundle-resources/
-runtime/
 .release-token.local
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Xcode 和 SwiftPM。保留工程配置、共享方案和 Package.resolved。
+DerivedData/
+xcuserdata/
+.build/
+/mac/build/
+/ios/build/
+*.xcarchive/
+*.xcresult/
+*.ipa
+*.p12
+*.mobileprovision
+
+# Android Studio、Gradle 和 Android NDK
+/android/.idea/
+/android/local.properties
+/android/**/.gradle/
+/android/**/.kotlin/
+/android/**/build/
+/android/**/.cxx/
+/android/**/.externalNativeBuild/
+/android/**/*.iml
+/android/**/*.keystore
+/android/**/*.jks
+/android/key.properties
+
+# Linux 本地构建目录
+/linux/build/
+/linux/cmake-build-*/

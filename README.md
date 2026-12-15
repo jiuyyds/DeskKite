@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="app/src-tauri/icons/icon.png" width="96" height="96" alt="DeskKite" />
+<img src="windows/app/src-tauri/icons/icon.png" width="96" height="96" alt="DeskKite" />
 
 <h1>DeskKite</h1>
 
@@ -12,19 +12,19 @@
 [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-orange?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/jiuyyds/DeskKite/releases/latest)
 [![Engine](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%20v2-DEA584?style=flat-square&logo=rust)](Cargo.toml)
-[![Streaming](https://img.shields.io/badge/Stream-DXGI%20%2B%20HEVC%2FH.264%20MFT%20%2B%20WebGL2%20CAS-10B981?style=flat-square)](crates/freedesk-daemon/src/native_stream/mod.rs)
-[![Mesh](https://img.shields.io/badge/Mesh-EasyTier%20P2P-6366F1?style=flat-square)](crates/freedesk-daemon/src/easytier.rs)
-[![Languages](https://img.shields.io/badge/i18n-8%20Languages-EC4899?style=flat-square)](docs/i18n/README.en.md)
+[![Streaming](https://img.shields.io/badge/Stream-DXGI%20%2B%20HEVC%2FH.264%20MFT%20%2B%20WebGL2%20CAS-10B981?style=flat-square)](windows/daemon/src/native_stream/mod.rs)
+[![Mesh](https://img.shields.io/badge/Mesh-EasyTier%20P2P-6366F1?style=flat-square)](windows/daemon/src/easytier.rs)
+[![Languages](https://img.shields.io/badge/i18n-8%20Languages-EC4899?style=flat-square)](core/docs/i18n/README.en.md)
 
 <p>
   <strong>简体中文</strong> ·
-  <a href="docs/i18n/README.zh-TW.md">繁體中文</a> ·
-  <a href="docs/i18n/README.en.md">English</a> ·
-  <a href="docs/i18n/README.ja.md">日本語</a> ·
-  <a href="docs/i18n/README.ko.md">한국어</a> ·
-  <a href="docs/i18n/README.de.md">Deutsch</a> ·
-  <a href="docs/i18n/README.fr.md">Français</a> ·
-  <a href="docs/i18n/README.es.md">Español</a>
+  <a href="core/docs/i18n/README.zh-TW.md">繁體中文</a> ·
+  <a href="core/docs/i18n/README.en.md">English</a> ·
+  <a href="core/docs/i18n/README.ja.md">日本語</a> ·
+  <a href="core/docs/i18n/README.ko.md">한국어</a> ·
+  <a href="core/docs/i18n/README.de.md">Deutsch</a> ·
+  <a href="core/docs/i18n/README.fr.md">Français</a> ·
+  <a href="core/docs/i18n/README.es.md">Español</a>
 </p>
 
 <p>
@@ -41,6 +41,8 @@
 </div>
 
 ---
+
+> **多端迁移进度**　共享 Rust 代码、云端服务和文档已迁入 [core/](core/)，现有 Windows 客户端和守护进程位于 [windows/](windows/)。`mac/`、`ios/`、`android/` 和 `linux/` 为后续客户端预留。以下安装和使用说明适用于 Windows。
 
 **DeskKite** 是一款专为开发者、远程办公与亲友协助打造的开源 P2P 远程桌面工具。仅需一个约 **`30.7 MB`** 的单文件安装包，即同时内置**主控与被控双向一体**能力：
 
@@ -223,21 +225,39 @@ flowchart TB
 
 ### 目录结构
 
+所有分支保留同一套目录。平台客户端直接引用 [公共核心库](core/README.md)，服务端在 [core/server](core/server/README.md) 独立部署。当前可用的客户端为 Windows，[macOS](mac/README.md)、[iPhone / iPad](ios/README.md)、[Android](android/README.md) 和 [Linux](linux/README.md) 已预留接入目录。
+
 ```text
 DeskKite/
 ├── Cargo.toml                         # Rust Workspace 配置
 ├── LICENSE                            # GNU GPL-3.0-or-later 开源协议
-├── app/                               # Tauri v2 桌面端 + React/TypeScript 前端
-│   ├── src/                           # 8 国语言响应式 UI (登录 / 设备 / 配对码 / WebGL2 播放器 / 设置)
-│   └── src-tauri/                     # Tauri Rust 宿主、IPC 桥接、系统托盘、NSIS 多语言安装钩子
-├── crates/
-│   ├── freedesk-core/                 # 核心共享模型、API 客户端、自适应画质状态机、IPC 协议
-│   └── freedesk-daemon/               # Windows 系统服务守护进程 + EasyTier 调度 + 原生推流引擎
-│       └── src/native_stream/         # DXGI/GDI 采集、HEVC/H.264 MFT 编码、WebSocket 推流、SendInput 注入
-├── server/                            # Cloudflare Workers + D1 云端控制面源码与数据库迁移脚本
-├── scripts/                           # sidecar 拉取脚本与一键 NSIS 安装包构建脚本
-└── docs/                              # PRD、架构设计文档与 8 国语言 README
+├── core/
+│   ├── src/                           # freedesk-core 共享模型、API 客户端、自适应画质与串流协议
+│   ├── server/                        # Cloudflare Workers + D1 云端控制面与数据库迁移脚本
+│   ├── docs/                          # 产品需求、架构设计与多语言 README
+│   └── poc/                           # 技术验证脚本
+├── windows/
+│   ├── app/                           # Tauri v2 桌面端
+│   │   ├── src/                       # React/TypeScript 界面与串流播放器
+│   │   └── src-tauri/                 # 独立 Rust 工作区、IPC 桥接、系统托盘与 NSIS 安装钩子
+│   ├── daemon/                        # Windows 系统服务、EasyTier 调度与原生推流引擎
+│   │   └── src/native_stream/         # DXGI/GDI 采集、HEVC/H.264 MFT 编码、WebSocket 推流与输入注入
+│   ├── ipc/                           # Windows 应用与系统服务的本地通信协议
+│   ├── scripts/                       # 运行时下载、安装包构建、发布与显示器检测脚本
+│   └── runtime/                       # 脚本下载的 EasyTier 运行时
+├── mac/                               # macOS
+├── ios/                               # iPhone 与 iPad
+├── android/
+└── linux/
 ```
+
+根工作区默认构建 `freedesk-core`。在仓库根目录运行 `cargo test -p freedesk-core` 可验证共享核心。在 Windows 上单独构建守护进程可运行 `cargo build --release -p freedesk-daemon --bin freedesk-daemon`，产物为 `target\release\freedesk-daemon.exe`。
+
+### 首次拉取源码
+
+仓库保留源码、构建脚本、`Cargo.lock` 和 `package-lock.json`。每台机器按目标平台安装依赖并编译。根目录和 Tauri 工程中的 `target/`、前端的 `node_modules/`、`dist/`、打包临时资源和本地凭据由 [Git 忽略规则](.gitignore) 排除。
+
+只开发公共库时，在仓库根目录执行 `cargo build --locked` 即可。构建 Windows 客户端时按下方步骤执行，打包脚本会自动下载 EasyTier 并准备运行时资源。服务端开发步骤见 [core/server](core/server/README.md)。
 
 ### 从源码构建 Windows 安装包
 
@@ -251,31 +271,29 @@ DeskKite/
 ```powershell
 # 1. 克隆仓库
 git clone https://github.com/jiuyyds/DeskKite.git
-cd DeskKite
+Set-Location DeskKite
 
 # 2. 安装前端依赖
-cd app
-npm install
-cd ..
+npm --prefix windows/app ci
 
 # 3. 拉取 EasyTier Sidecar 运行时并一键编译后台服务 + Tauri NSIS 安装包
-.\scripts\build-installer.ps1
+.\windows\scripts\build-installer.ps1
 ```
 
-构建完成后，单文件安装包将生成在 `app\src-tauri\target\release\bundle\nsis\` 目录下。
+构建完成后，单文件安装包将生成在 `windows\app\src-tauri\target\release\bundle\nsis\` 目录下。
 
 ---
 
 <a id="selfhost"></a>
 ## ☁️ 私有化部署云端控制面
 
-DeskKite 默认连接的控制面仅处理低频 HTTPS 信令，不经手任何桌面画面流量。你也可以在 5 分钟内免费将其部署到自己的 Cloudflare 账号（详细步骤见 [server/README.md](server/README.md)）：
+DeskKite 默认连接的控制面仅处理低频 HTTPS 信令，不经手任何桌面画面流量。你也可以在 5 分钟内免费将其部署到自己的 Cloudflare 账号（详细步骤见 [core/server/README.md](core/server/README.md)）：
 
 ```powershell
-cd server
+Set-Location core/server
 npm install
 npx wrangler login
-npx wrangler d1 create freedesk-db        # 将输出的 database_id 填入 server/wrangler.toml
+npx wrangler d1 create freedesk-db        # 将输出的 database_id 填入 core/server/wrangler.toml
 npx wrangler secret put JWT_SECRET       # 设置高强度 JWT 密钥
 npm run db:migrate:remote
 npm run deploy
@@ -289,7 +307,7 @@ npm run deploy
 
 欢迎提交 Issue 反馈问题、提出功能建议或发起 Pull Request！
 1. Fork 本仓库并基于 `main` 创建特性分支（`git checkout -b feat/your-feature`）。
-2. 提交前请确保代码通过 `cargo check --workspace` 与 `cd app && npm run build`。
+2. 提交前请运行 `cargo test -p freedesk-core`。修改 Windows 客户端时，请在 Windows 上额外运行 `cargo check --workspace` 与 `npm --prefix windows/app run build`。
 3. 在 PR 描述中简要说明改动动机与本地验证方式。
 
 ---
@@ -307,4 +325,4 @@ npm run deploy
 ## 📄 开源协议
 
 本项目基于 **[GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE)** 协议开源。
-更多架构与产品细节请参阅：[产品需求文档 (PRD)](docs/PRD.md) · [技术架构设计](docs/ARCHITECTURE.md)。
+更多架构与产品细节请参阅：[产品需求文档 (PRD)](core/docs/PRD.md) · [技术架构设计](core/docs/ARCHITECTURE.md)。

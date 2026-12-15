@@ -201,6 +201,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -208,6 +209,7 @@ name = "freedesk-daemon"
 version = "0.2.1"
 dependencies = [
  "freedesk-core",
+ "freedesk-windows-ipc",
  "futures-util",
  "hex",
  "reqwest",
@@ -223,6 +225,15 @@ dependencies = [
  "windows",
  "windows-service",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "freedesk-windows-ipc"
+version = "0.2.1"
+dependencies = [
+ "freedesk-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

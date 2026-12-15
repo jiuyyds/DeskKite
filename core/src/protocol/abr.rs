@@ -1,0 +1,208 @@
+//! Live stream bitrate and resolution control. Each step represents a 500 ms window.
+
+pub fn clamp_bitrate(kbps: u32) -> u32 {
+    kbps.clamp(400, 50_000)
+}
+
+pub fn bitrate_ceiling(kbps: u32, auto_abr: bool) -> u32 {
+    if auto_abr {
+        kbps.max(16_000)
+    } else {
+        kbps
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbrStepOutcome {
+    pub next_bitrate_kbps: Option<u32>,
+    pub next_res_cap: Option<(u32, u32)>,
+}
+
+/// Real-time AIMD bitrate & resolution controller driven by WebSocket send latency,
+/// in-flight backpressure, and client decode queue depth.
+pub struct AbrController {
+    min_kbps: u32,
+    max_kbps: u32,
+    current_kbps: u32,
+    low_bw_streak: u32,
+    clean_streak: u32,
+    auto_downscaled: bool,
+}
+
+impl AbrController {
+    pub fn new(initial_kbps: u32, max_kbps: u32) -> Self {
+        let max_c = clamp_bitrate(max_kbps);
+        let cur = initial_kbps.clamp(400, max_c);
+        Self {
+            min_kbps: 400,
+            max_kbps: max_c,
+            current_kbps: cur,
+            low_bw_streak: 0,
+            clean_streak: 0,
+            auto_downscaled: false,
+        }
+    }
+
+    pub fn current_kbps(&self) -> u32 {
+        self.current_kbps
+    }
+
+    pub fn reset(&mut self, bitrate_kbps: u32, max_kbps: u32, clear_downscale: bool) {
+        self.max_kbps = clamp_bitrate(max_kbps);
+        self.current_kbps = bitrate_kbps.clamp(self.min_kbps, self.max_kbps);
+        self.low_bw_streak = 0;
+        self.clean_streak = 0;
+        if clear_downscale {
+            self.auto_downscaled = false;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step(
+        &mut self,
+        skipped_frames: u32,
+        encoded_frames: u32,
+        in_flight: u32,
+        last_send_ms: u32,
+        client_decode_queue: u32,
+        interval_ms: u32,
+        enc_w: u32,
+        src_w: u32,
+        user_res_locked: bool,
+    ) -> AbrStepOutcome {
+        let mut out = AbrStepOutcome {
+            next_bitrate_kbps: None,
+            next_res_cap: None,
+        };
+
+        let send_congestion_ms = (interval_ms.saturating_add(interval_ms / 2)).max(25);
+        let send_clean_ms = (interval_ms / 2).max(8);
+
+        let congested = skipped_frames > 0
+            || in_flight >= 2
+            || last_send_ms > send_congestion_ms
+            || client_decode_queue >= 2;
+
+        let clean = skipped_frames == 0
+            && in_flight == 0
+            && last_send_ms <= send_clean_ms
+            && client_decode_queue <= 1
+            && encoded_frames > 0;
+
+        if congested {
+            self.clean_streak = 0;
+            let next = ((self.current_kbps * 72) / 100).max(self.min_kbps);
+            if next != self.current_kbps {
+                self.current_kbps = next;
+                out.next_bitrate_kbps = Some(next);
+            }
+            self.low_bw_streak = self.low_bw_streak.saturating_add(1);
+
+            if !user_res_locked && self.low_bw_streak >= 5 {
+                if enc_w > 1920 && self.current_kbps <= 1500 {
+                    self.auto_downscaled = true;
+                    self.low_bw_streak = 0;
+                    out.next_res_cap = Some((1920, 1080));
+                } else if enc_w > 1280 && self.current_kbps <= 750 {
+                    self.auto_downscaled = true;
+                    self.low_bw_streak = 0;
+                    out.next_res_cap = Some((1280, 720));
+                }
+            }
+            return out;
+        }
+
+        if clean {
+            self.low_bw_streak = 0;
+            self.clean_streak = self.clean_streak.saturating_add(1);
+
+            if self.clean_streak >= 4 {
+                let next = ((self.current_kbps * 112) / 100 + 150).min(self.max_kbps);
+                if next > self.current_kbps {
+                    self.current_kbps = next;
+                    out.next_bitrate_kbps = Some(next);
+                }
+            }
+
+            if !user_res_locked && self.auto_downscaled && self.clean_streak >= 20 {
+                if enc_w <= 1280 && src_w > 1920 && self.current_kbps >= 3500 {
+                    self.clean_streak = 0;
+                    out.next_res_cap = Some((1920, 1080));
+                } else if (enc_w <= 1280
+                    && (1281..=1920).contains(&src_w)
+                    && self.current_kbps >= 3500)
+                    || (enc_w <= 1920 && src_w > 1920 && self.current_kbps >= 7500)
+                {
+                    self.clean_streak = 0;
+                    self.auto_downscaled = false;
+                    out.next_res_cap = Some((0, 0));
+                }
+            }
+            return out;
+        }
+
+        self.low_bw_streak = 0;
+        self.clean_streak = 0;
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abr_drops_fast_on_congestion_and_clamps_floor() {
+        let mut abr = AbrController::new(6000, 16000);
+        let out = abr.step(1, 10, 2, 35, 0, 16, 2560, 2560, false);
+        assert_eq!(out.next_bitrate_kbps, Some(4320));
+        assert_eq!(abr.current_kbps(), 4320);
+
+        for _ in 0..20 {
+            let _ = abr.step(2, 0, 2, 80, 2, 16, 2560, 2560, false);
+        }
+        assert_eq!(abr.current_kbps(), 400);
+    }
+
+    #[test]
+    fn abr_downscales_after_sustained_congestion_and_upscales_when_clean() {
+        let mut abr = AbrController::new(1800, 16000);
+        let mut downscale = None;
+        for _ in 0..6 {
+            let o = abr.step(1, 5, 2, 40, 2, 16, 2560, 2560, false);
+            if o.next_res_cap.is_some() {
+                downscale = o.next_res_cap;
+            }
+        }
+        assert_eq!(downscale, Some((1920, 1080)));
+        assert!(abr.current_kbps() <= 1500);
+
+        // Sustained clean windows gradually raise bitrate and eventually restore native 0x0
+        let mut restored = None;
+        for _ in 0..25 {
+            let o = abr.step(0, 30, 0, 4, 0, 16, 1920, 2560, false);
+            if o.next_res_cap.is_some() {
+                restored = o.next_res_cap;
+            }
+        }
+        assert!(abr.current_kbps() >= 7500);
+        assert_eq!(restored, Some((0, 0)));
+    }
+
+    #[test]
+    fn locked_resolution_survives_congestion_and_reset_clears_streaks() {
+        let mut abr = AbrController::new(1200, 10000);
+        for _ in 0..10 {
+            let step = abr.step(0, 1, 0, 0, 2, 16, 2560, 2560, true);
+            assert!(step.next_res_cap.is_none());
+        }
+        assert_eq!(abr.current_kbps(), 400);
+        abr.reset(1200, 1300, true);
+        for _ in 0..3 {
+            let step = abr.step(0, 8, 0, 4, 0, 16, 2560, 2560, false);
+            assert_eq!(step.next_bitrate_kbps, None);
+        }
+        let step = abr.step(0, 8, 0, 4, 0, 16, 2560, 2560, false);
+        assert_eq!(step.next_bitrate_kbps, Some(1300));
+    }
+}
