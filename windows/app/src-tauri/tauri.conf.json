@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "DeskKite",
-  "mainBinaryName": "DeskKite",
+  "productName": "SteedDesk",
+  "mainBinaryName": "SteedDesk",
   "version": "0.2.4",
-  "identifier": "men.xiaojiu.deskkite",
+  "identifier": "men.xiaojiu.steeddesk",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "DeskKite",
+        "title": "SteedDesk",
         "width": 1020,
         "height": 680,
         "minWidth": 620,

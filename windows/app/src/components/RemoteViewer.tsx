@@ -28,6 +28,7 @@ const QUALITY_PRESETS: Record<
   Exclude<QualityMode, "auto">,
   { fps: number; bitrate_kbps: number }
 > = {
+  lan: { fps: 60, bitrate_kbps: 35000 },
   ultra: { fps: 60, bitrate_kbps: 16000 },
   high: { fps: 60, bitrate_kbps: 6000 },
   balanced: { fps: 60, bitrate_kbps: 3000 },
@@ -405,7 +406,7 @@ export function RemoteViewer() {
   const streamPort = Number(params.get("port") || 48191);
   const secret = params.get("secret") || "";
   const targetName = params.get("target") || t("defaultTarget");
-  const controllerName = params.get("controller") || "DeskKite";
+  const controllerName = params.get("controller") || "SteedDesk";
   const initWidth = Number(params.get("width") ?? 0);
   const initHeight = Number(params.get("height") ?? 0);
   const initFps = Number(params.get("fps") || 60);
@@ -413,6 +414,8 @@ export function RemoteViewer() {
   const initMode = (params.get("mode") || "auto") as QualityMode;
   const measuredMbps = params.get("mbps") || "-";
   const measuredRtt = params.get("rtt") || "-";
+  const routeKind = params.get("route") || "p2p";
+  const viewOnly = params.get("viewOnly") === "1" || params.get("viewOnly") === "true";
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1188,7 +1191,8 @@ export function RemoteViewer() {
         `?secret=${encodeURIComponent(secret)}` +
         `&controller=${encodeURIComponent(controllerName)}` +
         `&width=${initWidth}&height=${initHeight}&fps=${initFps}&bitrate=${initBitrate}` +
-        `&codecs=${encodeURIComponent(codecs)}&abr=${initMode === "auto" ? 1 : 0}`;
+        `&codecs=${encodeURIComponent(codecs)}&abr=${initMode === "auto" ? 1 : 0}` +
+        `&view_only=${viewOnly ? 1 : 0}`;
 
       const ws = new WebSocket(wsUrl);
       ws.binaryType = "arraybuffer";
@@ -1403,6 +1407,7 @@ export function RemoteViewer() {
   }, []);
 
   function toggleGameMode() {
+    if (viewOnly) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     if (document.pointerLockElement === canvas) {
@@ -1439,6 +1444,7 @@ export function RemoteViewer() {
         }
         return;
       }
+      if (viewOnly) return;
       if (e.ctrlKey && e.altKey && e.code === "KeyG") {
         e.preventDefault();
         toggleGameMode();
@@ -1453,7 +1459,7 @@ export function RemoteViewer() {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      if (ocrSelectingRef.current) return;
+      if (ocrSelectingRef.current || viewOnly) return;
       if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
       if (isLocalInputFocused(e.target)) return;
       const mapped = mapKeyboardVk(e);
@@ -1497,7 +1503,7 @@ export function RemoteViewer() {
   }
 
   function handleMouseMove(e: React.MouseEvent<HTMLCanvasElement>) {
-    if (!wsRef.current) return;
+    if (viewOnly || !wsRef.current) return;
     if (document.pointerLockElement === canvasRef.current) {
       sendMouseMoveRelativePacket(wsRef.current, e.movementX, e.movementY);
       return;
@@ -1514,7 +1520,7 @@ export function RemoteViewer() {
   function handleMouseDown(e: React.MouseEvent<HTMLCanvasElement>) {
     e.preventDefault();
     canvasRef.current?.focus();
-    if (!wsRef.current) return;
+    if (viewOnly || !wsRef.current) return;
     if (document.pointerLockElement === canvasRef.current) {
       sendMouseButtonRelativePacket(wsRef.current, e.button, true);
       return;
@@ -1527,7 +1533,7 @@ export function RemoteViewer() {
 
   function handleMouseUp(e: React.MouseEvent<HTMLCanvasElement>) {
     e.preventDefault();
-    if (!wsRef.current) return;
+    if (viewOnly || !wsRef.current) return;
     if (document.pointerLockElement === canvasRef.current) {
       sendMouseButtonRelativePacket(wsRef.current, e.button, false);
       return;
@@ -1540,7 +1546,7 @@ export function RemoteViewer() {
 
   function handleWheel(e: React.WheelEvent<HTMLCanvasElement>) {
     e.preventDefault();
-    if (!wsRef.current) return;
+    if (viewOnly || !wsRef.current) return;
     const dy = e.deltaY !== 0 ? Math.sign(-e.deltaY) * 120 : 0;
     const dx = e.deltaX !== 0 ? Math.sign(e.deltaX) * 120 : 0;
     if (dx !== 0 || dy !== 0) {
@@ -1659,31 +1665,41 @@ export function RemoteViewer() {
           >
             {liveCodecFamily ? `${liveCodecFamily} · ${encoderLabel}` : encoderLabel}
           </span>
+          {routeKind === "lan" && (
+            <span className="viewer-badge lan">{t("lanDirectBadge")}</span>
+          )}
+          {viewOnly && (
+            <span className="viewer-badge view-only">{t("viewOnlyBadge")}</span>
+          )}
         </div>
 
         <div className="viewer-controls">
-          <button
-            type="button"
-            className={`toolbar-btn ${clipboardEnabled ? "active" : ""}`}
-            onClick={() => void toggleClipboardSync()}
-            title={t("clipboardSyncTitle")}
-          >
-            <Clipboard size={14} />
-            <span className="btn-label-collapsible">{t("clipboardSync")}</span>
-          </button>
+          {!viewOnly && (
+            <>
+              <button
+                type="button"
+                className={`toolbar-btn ${clipboardEnabled ? "active" : ""}`}
+                onClick={() => void toggleClipboardSync()}
+                title={t("clipboardSyncTitle")}
+              >
+                <Clipboard size={14} />
+                <span className="btn-label-collapsible">{t("clipboardSync")}</span>
+              </button>
 
-          <button
-            type="button"
-            className={`toolbar-btn ${privacyActive ? "active" : ""}`}
-            disabled={connState !== "streaming"}
-            onClick={togglePrivacyScreen}
-            title={t("privacyScreenTitle")}
-          >
-            {privacyActive ? <EyeOff size={14} /> : <Eye size={14} />}
-            <span className="btn-label-collapsible">
-              {privacyActive ? t("privacyScreenOn") : t("privacyScreen")}
-            </span>
-          </button>
+              <button
+                type="button"
+                className={`toolbar-btn ${privacyActive ? "active" : ""}`}
+                disabled={connState !== "streaming"}
+                onClick={togglePrivacyScreen}
+                title={t("privacyScreenTitle")}
+              >
+                {privacyActive ? <EyeOff size={14} /> : <Eye size={14} />}
+                <span className="btn-label-collapsible">
+                  {privacyActive ? t("privacyScreenOn") : t("privacyScreen")}
+                </span>
+              </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -1703,28 +1719,32 @@ export function RemoteViewer() {
             <span className="btn-label-collapsible">{t("ocrBtn")}</span>
           </button>
 
-          <button
-            type="button"
-            className={`toolbar-btn ${terminalOpen ? "active" : ""}`}
-            disabled={connState !== "streaming"}
-            onClick={() => setTerminalOpen((prev) => !prev)}
-            title={t("terminalBtnTitle")}
-          >
-            <Terminal size={14} />
-            <span className="btn-label-collapsible">{t("terminalBtn")}</span>
-          </button>
+          {!viewOnly && (
+            <>
+              <button
+                type="button"
+                className={`toolbar-btn ${terminalOpen ? "active" : ""}`}
+                disabled={connState !== "streaming"}
+                onClick={() => setTerminalOpen((prev) => !prev)}
+                title={t("terminalBtnTitle")}
+              >
+                <Terminal size={14} />
+                <span className="btn-label-collapsible">{t("terminalBtn")}</span>
+              </button>
 
-          <button
-            type="button"
-            className={`toolbar-btn ${gameMode ? "active" : ""}`}
-            onClick={toggleGameMode}
-            title={t("gameModeTitle")}
-          >
-            <Gamepad2 size={14} />
-            <span className="btn-label-collapsible">
-              {gameMode ? t("gameModeOn") : t("gameMode")}
-            </span>
-          </button>
+              <button
+                type="button"
+                className={`toolbar-btn ${gameMode ? "active" : ""}`}
+                onClick={toggleGameMode}
+                title={t("gameModeTitle")}
+              >
+                <Gamepad2 size={14} />
+                <span className="btn-label-collapsible">
+                  {gameMode ? t("gameModeOn") : t("gameMode")}
+                </span>
+              </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -1767,6 +1787,7 @@ export function RemoteViewer() {
             onChange={(e) => handleQualityChange(e.target.value as QualityMode)}
           >
             <option value="auto">{t("qualityAuto")}</option>
+            <option value="lan">{t("qualityLan")}</option>
             <option value="ultra">{t("qualityUltra")}</option>
             <option value="high">{t("qualityHigh")}</option>
             <option value="balanced">{t("qualityBalanced")}</option>
@@ -1808,7 +1829,7 @@ export function RemoteViewer() {
         <canvas
           ref={canvasRef}
           tabIndex={0}
-          className={`viewer-canvas ${use2dFallback ? "canvas-2d" : ""}`}
+          className={`viewer-canvas ${use2dFallback ? "canvas-2d" : ""} ${viewOnly ? "view-only" : ""}`}
           onMouseMove={handleMouseMove}
           onMouseDown={handleMouseDown}
           onMouseUp={handleMouseUp}

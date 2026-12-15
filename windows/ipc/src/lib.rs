@@ -27,11 +27,42 @@ mod tests {
                             "peer_uris":[],"hostname":"pc"});
         assert!(matches!(
             serde_json::from_value::<IpcRequest>(request).unwrap(),
-            IpcRequest::StartMesh { ipv4: None, .. }
+            IpcRequest::StartMesh { ipv4: None, pairing_code: None, .. }
         ));
         assert_eq!(
             serde_json::to_value(IpcResponse::Pong).unwrap(),
             json!({"type":"pong"})
         );
+    }
+
+    #[test]
+    fn daemon_status_deserializes_legacy_payload_with_lan_defaults_and_new_requests() {
+        let legacy = json!({
+            "logged_in": false,
+            "user": null,
+            "device_id": null,
+            "virtual_ip": null,
+            "allow_remote": true,
+            "keep_awake": true,
+            "prefer_virtual_display": false,
+            "active_controlled_by": null,
+            "mesh_peers": []
+        });
+        let status: DaemonStatus = serde_json::from_value(legacy).unwrap();
+        assert!(status.lan_discoverable);
+        assert!(status.lan_ips.is_empty());
+        assert!(status.lan_peers.is_empty());
+        assert!(status.pending_lan_request.is_none());
+
+        let req = IpcRequest::RespondLanRequest {
+            request_id: "req-1".into(),
+            approve: true,
+        };
+        let encoded = serde_json::to_string(&req).unwrap();
+        let decoded: IpcRequest = serde_json::from_str(&encoded).unwrap();
+        assert!(matches!(
+            decoded,
+            IpcRequest::RespondLanRequest { request_id, approve: true } if request_id == "req-1"
+        ));
     }
 }

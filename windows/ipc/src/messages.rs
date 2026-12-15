@@ -1,7 +1,12 @@
 use freedesk_core::adaptive::QualityTier;
 use freedesk_core::api::{DeviceRecord, UserInfo};
+use freedesk_core::lan::{LanPeer, PendingLanRequest};
 use freedesk_core::model::{DisplayReport, MeshPeerStatus, StreamConnectResult};
 use serde::{Deserialize, Serialize};
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonStatus {
@@ -9,13 +14,21 @@ pub struct DaemonStatus {
     pub user: Option<UserInfo>,
     pub device_id: Option<String>,
     pub virtual_ip: Option<String>,
+    #[serde(default)]
+    pub lan_ips: Vec<String>,
     pub allow_remote: bool,
     pub keep_awake: bool,
     pub prefer_virtual_display: bool,
+    #[serde(default = "default_true")]
+    pub lan_discoverable: bool,
     pub active_controlled_by: Option<String>,
     #[serde(default)]
     pub active_controlling: Option<String>,
     pub mesh_peers: Vec<MeshPeerStatus>,
+    #[serde(default)]
+    pub lan_peers: Vec<LanPeer>,
+    #[serde(default)]
+    pub pending_lan_request: Option<PendingLanRequest>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +100,14 @@ pub enum IpcRequest {
     SetPreferVirtualDisplay {
         prefer: bool,
     },
+    SetLanDiscoverable {
+        enabled: bool,
+    },
+    RefreshLanPeers,
+    RespondLanRequest {
+        request_id: String,
+        approve: bool,
+    },
     GetRuntimeStatus,
     GetActiveMeshSecret,
     StartMesh {
@@ -96,6 +117,8 @@ pub enum IpcRequest {
         hostname: Option<String>,
         #[serde(default)]
         ipv4: Option<String>,
+        #[serde(default)]
+        pairing_code: Option<String>,
     },
     StopMesh,
     StartRemoteControl {

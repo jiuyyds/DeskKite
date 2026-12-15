@@ -6,6 +6,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::host_gateway::gateway_port;
+use crate::lan_discovery::lan_discovery_port;
 use crate::native_stream::server::stream_port;
 use crate::runtime_paths::RuntimePaths;
 
@@ -16,6 +17,7 @@ const SERVICE_DESCRIPTION: &str =
 
 const FIREWALL_GATEWAY_RULE: &str = "FreeDesk Host Gateway";
 const FIREWALL_STREAM_RULE: &str = "FreeDesk Native Stream";
+const FIREWALL_LAN_DISCOVERY_RULE: &str = "FreeDesk LAN Discovery";
 const FIREWALL_EASYTIER_RULE: &str = "FreeDesk EasyTier";
 const FIREWALL_DAEMON_RULE: &str = "FreeDesk Daemon";
 
@@ -110,6 +112,20 @@ pub fn firewall_rules(
                 format!("localport={ws_port}"),
             ],
         ),
+        (
+            FIREWALL_LAN_DISCOVERY_RULE.to_string(),
+            vec![
+                "advfirewall".into(),
+                "firewall".into(),
+                "add".into(),
+                "rule".into(),
+                format!("name={FIREWALL_LAN_DISCOVERY_RULE}"),
+                "dir=in".into(),
+                "action=allow".into(),
+                "protocol=UDP".into(),
+                format!("localport={}", lan_discovery_port()),
+            ],
+        ),
     ];
 
     if let Some(d) = daemon_exe.filter(|p| p.exists()) {
@@ -201,6 +217,7 @@ pub fn install_service() -> Result<(), String> {
     for name in [
         FIREWALL_GATEWAY_RULE,
         FIREWALL_STREAM_RULE,
+        FIREWALL_LAN_DISCOVERY_RULE,
         FIREWALL_DAEMON_RULE,
         FIREWALL_EASYTIER_RULE,
     ]
@@ -244,6 +261,7 @@ pub fn uninstall_service() -> Result<(), String> {
     for name in [
         FIREWALL_GATEWAY_RULE,
         FIREWALL_STREAM_RULE,
+        FIREWALL_LAN_DISCOVERY_RULE,
         FIREWALL_DAEMON_RULE,
         FIREWALL_EASYTIER_RULE,
     ]
@@ -273,24 +291,26 @@ mod tests {
     #[test]
     fn builds_gateway_and_stream_firewall_rules() {
         let rules = firewall_rules(48190, 48191, None, None);
-        assert_eq!(rules.len(), 2);
+        assert_eq!(rules.len(), 3);
         assert_eq!(rules[0].0, FIREWALL_GATEWAY_RULE);
         assert!(rules[0].1.contains(&"localport=48190".to_string()));
         assert_eq!(rules[1].0, FIREWALL_STREAM_RULE);
         assert!(rules[1].1.contains(&"localport=48191".to_string()));
+        assert_eq!(rules[2].0, FIREWALL_LAN_DISCOVERY_RULE);
+        assert!(rules[2].1.contains(&"protocol=UDP".to_string()));
     }
 
     #[test]
     fn builds_sc_service_args_with_space_separated_options() {
-        let create_args = build_sc_service_args(false, r#""C:\Program Files\DeskKite\freedesk-daemon.exe""#);
+        let create_args = build_sc_service_args(false, r#""C:\Program Files\SteedDesk\freedesk-daemon.exe""#);
         assert_eq!(create_args[0], "create");
         assert_eq!(create_args[1], SERVICE_NAME);
         assert_eq!(create_args[2], "binPath=");
-        assert_eq!(create_args[3], r#""C:\Program Files\DeskKite\freedesk-daemon.exe""#);
+        assert_eq!(create_args[3], r#""C:\Program Files\SteedDesk\freedesk-daemon.exe""#);
         assert_eq!(create_args[8], "DisplayName=");
         assert_eq!(create_args[9], SERVICE_DISPLAY_NAME);
 
-        let config_args = build_sc_service_args(true, r#""C:\Program Files\DeskKite\freedesk-daemon.exe""#);
+        let config_args = build_sc_service_args(true, r#""C:\Program Files\SteedDesk\freedesk-daemon.exe""#);
         assert_eq!(config_args[0], "config");
         assert_eq!(config_args[2], "binPath=");
         assert_eq!(config_args[8], "DisplayName=");

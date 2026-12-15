@@ -30,19 +30,25 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 }
 
 if ($Build -le 0) {
-  if ($env:DESKKITE_BUILD -and ($env:DESKKITE_BUILD -as [long]) -gt 0) {
+  if ($env:STEEDDESK_BUILD -and ($env:STEEDDESK_BUILD -as [long]) -gt 0) {
+    $Build = [long]$env:STEEDDESK_BUILD
+  } elseif ($env:DESKKITE_BUILD -and ($env:DESKKITE_BUILD -as [long]) -gt 0) {
     $Build = [long]$env:DESKKITE_BUILD
   } else {
     $Build = [long](Get-Date -Format "yyMMddHHmm")
   }
 }
+$env:STEEDDESK_BUILD = "$Build"
 $env:DESKKITE_BUILD = "$Build"
 
 # 2. Load Cloudflare update admin token (never echoed)
-$adminToken = $env:DESKKITE_UPDATE_ADMIN_TOKEN
+$adminToken = $env:STEEDDESK_UPDATE_ADMIN_TOKEN
+if ([string]::IsNullOrWhiteSpace($adminToken)) {
+  $adminToken = $env:DESKKITE_UPDATE_ADMIN_TOKEN
+}
 if ([string]::IsNullOrWhiteSpace($adminToken)) {
   if (-not (Test-Path $tokenFile)) {
-    throw "Missing admin token. Set DESKKITE_UPDATE_ADMIN_TOKEN or create $tokenFile"
+    throw "Missing admin token. Set STEEDDESK_UPDATE_ADMIN_TOKEN or create $tokenFile"
   }
   $adminToken = (Get-Content -Raw $tokenFile).Trim()
 }
@@ -52,8 +58,8 @@ if ([string]::IsNullOrWhiteSpace($adminToken)) {
 
 # 3. Build binaries unless -SkipBuild
 if (-not $SkipBuild) {
-  # Stop any running DeskKite from workspace target dir to avoid Windows file lock during rebuild
-  Get-Process -Name "DeskKite" -ErrorAction SilentlyContinue | ForEach-Object {
+  # Stop any running SteedDesk / DeskKite from workspace target dir to avoid Windows file lock during rebuild
+  Get-Process -Name "SteedDesk", "DeskKite" -ErrorAction SilentlyContinue | ForEach-Object {
     try {
       if ($_.Path -and $_.Path.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) {
         Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
@@ -95,7 +101,7 @@ if (-not $SkipBuild) {
 $artifactPath = ""
 if ($Kind -eq "patch") {
   $daemonExe = Join-Path $root "target\release\freedesk-daemon.exe"
-  $uiExe = Join-Path $tauriDir "target\release\DeskKite.exe"
+  $uiExe = Join-Path $tauriDir "target\release\SteedDesk.exe"
   if (-not (Test-Path $daemonExe)) { throw "Missing daemon binary: $daemonExe" }
   if (-not (Test-Path $uiExe)) { throw "Missing UI binary: $uiExe" }
 
@@ -103,9 +109,9 @@ if ($Kind -eq "patch") {
   if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
   New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
   Copy-Item $daemonExe (Join-Path $stageDir "freedesk-daemon.exe") -Force
-  Copy-Item $uiExe (Join-Path $stageDir "DeskKite.exe") -Force
+  Copy-Item $uiExe (Join-Path $stageDir "SteedDesk.exe") -Force
 
-  $artifactPath = Join-Path $root "target\release\deskkite-patch-$Version-b$Build.zip"
+  $artifactPath = Join-Path $root "target\release\steeddesk-patch-$Version-b$Build.zip"
   if (Test-Path $artifactPath) { Remove-Item $artifactPath -Force }
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   [System.IO.Compression.ZipFile]::CreateFromDirectory(
@@ -126,7 +132,17 @@ if ($Kind -eq "patch") {
   $artifactPath = $installer.FullName
 }
 
-$sha256 = (Get-FileHash -Algorithm SHA256 -Path $artifactPath).Hash.ToLowerInvariant()
+$shaObj = [System.Security.Cryptography.SHA256]::Create()
+try {
+  $fs = [System.IO.File]::OpenRead($artifactPath)
+  try {
+    $sha256 = ([BitConverter]::ToString($shaObj.ComputeHash($fs))).Replace("-", "").ToLowerInvariant()
+  } finally {
+    $fs.Dispose()
+  }
+} finally {
+  $shaObj.Dispose()
+}
 $sizeMb = [Math]::Round((Get-Item $artifactPath).Length / 1MB, 2)
 $notesB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($Notes))
 $mandatoryHeader = if ($Mandatory) { "1" } else { "0" }

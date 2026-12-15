@@ -124,7 +124,7 @@ where
     };
 
     let (mut child, mut stdin, mut h_out, mut h_err) = start_shell(out_tx.clone())?;
-    let init_utf8 = "chcp 65001 > $null; [Console]::InputEncoding=[Text.Encoding]::UTF8; [Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; Write-Output ('DeskKite Remote PowerShell Ready @ ' + (Get-Location).Path)\r\n";
+    let init_utf8 = "chcp 65001 > $null; [Console]::InputEncoding=[Text.Encoding]::UTF8; [Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; Write-Output ('SteedDesk Remote PowerShell Ready @ ' + (Get-Location).Path)\r\n";
     let _ = stdin.write_all(init_utf8.as_bytes()).await;
     let _ = stdin.flush().await;
 
@@ -205,7 +205,7 @@ mod tests {
         let mut stdout = child.stdout.take().unwrap();
 
         stdin
-            .write_all(b"[Console]::OutputEncoding=[Text.Encoding]::UTF8; Write-Output 'DESKKITE_TERM_OK_\xE6\xB5\x8B\xE8\xAF\x95'; exit\r\n")
+            .write_all(b"[Console]::OutputEncoding=[Text.Encoding]::UTF8; Write-Output 'STEEDDESK_TERM_OK_\xE6\xB5\x8B\xE8\xAF\x95'; exit\r\n")
             .await
             .unwrap();
         stdin.flush().await.unwrap();
@@ -215,7 +215,7 @@ mod tests {
         stdout.read_to_end(&mut output).await.unwrap();
         let text = String::from_utf8_lossy(&output);
         assert!(
-            text.contains("DESKKITE_TERM_OK_"),
+            text.contains("STEEDDESK_TERM_OK_"),
             "unexpected terminal output: {text:?}"
         );
     }

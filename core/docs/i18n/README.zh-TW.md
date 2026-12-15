@@ -1,19 +1,19 @@
 <div align="center">
 
-<img src="../../../windows/app/src-tauri/icons/icon.png" width="96" height="96" alt="DeskKite" />
+<img src="../../../windows/app/src-tauri/icons/icon.png" width="96" height="96" alt="SteedDesk" />
 
-<h1>DeskKite</h1>
+<h1>SteedDesk</h1>
 
 <p><strong>開源 · 無廣告 · 免 PIN 碼 · 原生超高畫質低延遲的雙向一體遠端桌面用戶端</strong></p>
 
-[![Latest Release](https://img.shields.io/github/v/release/jiuyyds/DeskKite?include_prereleases&style=flat-square&color=2563eb&label=Release)](https://github.com/jiuyyds/DeskKite/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/jiuyyds/SteedDesk?include_prereleases&style=flat-square&color=2563eb&label=Release)](https://github.com/jiuyyds/SteedDesk/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-orange?style=flat-square)](../../../LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/jiuyyds/DeskKite/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/jiuyyds/SteedDesk/releases/latest)
 [![Engine](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%20v2-DEA584?style=flat-square&logo=rust)](../../../Cargo.toml)
 [![Streaming](https://img.shields.io/badge/Stream-DXGI%20%2B%20H.264%20MFT%20%2B%20WebCodecs-10B981?style=flat-square)](../../../windows/daemon/src/native_stream/mod.rs)
 [![Mesh](https://img.shields.io/badge/Mesh-EasyTier%20P2P-6366F1?style=flat-square)](../../../windows/daemon/src/easytier.rs)
 [![Languages](https://img.shields.io/badge/i18n-8%20Languages-EC4899?style=flat-square)](./README.en.md)
-[![Downloads](https://img.shields.io/github/downloads/jiuyyds/DeskKite/total?style=flat-square&color=16a34a&label=Downloads)](https://github.com/jiuyyds/DeskKite/releases)
+[![Downloads](https://img.shields.io/github/downloads/jiuyyds/SteedDesk/total?style=flat-square&color=16a34a&label=Downloads)](https://github.com/jiuyyds/SteedDesk/releases)
 
 <p>
   <a href="../../../README.md">简体中文</a> ·
@@ -41,9 +41,9 @@
 
 ---
 
-**DeskKite** 是一款專為個人開發者、遠距辦公與親友技術協助打造的開源遠端桌面工具。僅需單一約 `30.7 MB` 的 Windows 安裝程式，即可同時具備**主控與被控雙向一體**能力：內建純 Rust 原生 H.264 串流引擎與 WebCodecs 硬體解碼播放器、EasyTier P2P 加密虛擬組網與 Windows 系統服務常駐，無需安裝第三方串流軟體、無需通訊埠轉發、無需輸入 4 位 PIN 碼，即可在鎖定畫面、UAC 權限確認視窗與跨網段環境下流暢遠控。
+**SteedDesk** 是一款專為個人開發者、遠距辦公與親友技術協助打造的開源遠端桌面工具。僅需單一約 `30.7 MB` 的 Windows 安裝程式，即可同時具備**主控與被控雙向一體**能力：內建純 Rust 原生 H.264 串流引擎與 WebCodecs 硬體解碼播放器、EasyTier P2P 加密虛擬組網與 Windows 系統服務常駐，無需安裝第三方串流軟體、無需通訊埠轉發、無需輸入 4 位 PIN 碼，即可在鎖定畫面、UAC 權限確認視窗與跨網段環境下流暢遠控。
 
-> **為什麼開發 DeskKite？** 傳統商業遠端工具常伴隨會員限速、廣告彈窗或裝置數量限制；而自行架設 Sunshine + Moonlight 則需處理組網、憑證與 4 位 PIN 配對。DeskKite 將加密虛擬網路、系統服務保活與原生 H.264 零感知串流整合進一個簡潔的開源桌面應用中。
+> **為什麼開發 SteedDesk？** 傳統商業遠端工具常伴隨會員限速、廣告彈窗或裝置數量限制；而自行架設 Sunshine + Moonlight 則需處理組網、憑證與 4 位 PIN 配對。SteedDesk 將加密虛擬網路、系統服務保活與原生 H.264 零感知串流整合進一個簡潔的開源桌面應用中。
 
 ---
 
@@ -80,7 +80,7 @@
 <a id="comparison"></a>
 ## 📊 方案比較
 
-| 比較項目 | **DeskKite** | 商業遠端軟體（免費版） | 手動架設 Sunshine + Moonlight |
+| 比較項目 | **SteedDesk** | 商業遠端軟體（免費版） | 手動架設 Sunshine + Moonlight |
 | :--- | :---: | :---: | :---: |
 | **開源無廣告 / 無會員限速** | ✅ GPL-3.0 完全開源 | ❌ 常有限速、畫質限制或廣告 | ✅ 開源但需多元件分別維護 |
 | **零設定開箱即用** | ✅ 單一安裝包，免輸 PIN 與 IP | ✅ 上手簡單 | ❌ 需自行設定虛擬網卡、憑證與配對 |
@@ -135,7 +135,7 @@ flowchart TB
 - **硬體編碼（建議）**：支援 H.264 Media Foundation 硬體編碼之 NVIDIA / Intel / AMD 顯示卡（無硬編時自動切換為軟體編碼）
 
 ### 最新發行版（`v0.1.0`）
-1. 前往 [GitHub Releases](https://github.com/jiuyyds/DeskKite/releases/latest) 下載安裝程式（或直接下載：[FreeDesk_0.1.0_x64-setup.exe](https://github.com/jiuyyds/DeskKite/releases/latest/download/FreeDesk_0.1.0_x64-setup.exe)）。
+1. 前往 [GitHub Releases](https://github.com/jiuyyds/SteedDesk/releases/latest) 下載安裝程式（或直接下載：[FreeDesk_0.1.0_x64-setup.exe](https://github.com/jiuyyds/SteedDesk/releases/latest/download/FreeDesk_0.1.0_x64-setup.exe)）。
 2. 執行安裝程式並選擇介面語言（支援 8 種語言），於 UAC 提示視窗點擊 **「是」**，系統將自動安裝應用程式並註冊啟動 `FreeDeskService`。
 
 | 檔案名稱 | 版本 | 大小 | SHA-256 雜湊值 |
@@ -148,7 +148,7 @@ flowchart TB
 ## 🚀 快速上手
 
 ### 模式一：同帳號裝置免密直連（適合個人多台電腦或家人常用設備）
-1. 在兩台 Windows 電腦上安裝並開啟 **DeskKite**。
+1. 在兩台 Windows 電腦上安裝並開啟 **SteedDesk**。
 2. 使用同一個信箱登入（支援 **信箱驗證碼一鍵註冊/登入** 或 **密碼登入**），並確認本機裝置名稱。
 3. 等待虛擬內網自動連線後，即可在 **「我的設備」** 看到上線裝置與綠色狀態燈。
 4. 點擊目標裝置的 **「控制桌面」**，客戶端會先執行頻寬探測並於 1~2 秒內進入遠端桌面；頂部懸浮工具列可隨時切換 **原畫 / 高畫質 / 均衡 / 流暢**、`1:1` 與全螢幕模式、傳送 `Ctrl + Alt + Del` 或快速鎖定。
@@ -167,7 +167,7 @@ flowchart TB
 ### 專案目錄結構
 
 ```text
-DeskKite/
+SteedDesk/
 ├── Cargo.toml                         # Rust Workspace 設定
 ├── LICENSE                            # GNU GPL-3.0-or-later 授權條款
 ├── core/
@@ -195,8 +195,8 @@ DeskKite/
 **事前準備**：Rust 1.80+、Node.js 20+、Windows 10/11 SDK 與 MSVC 建置工具。
 
 ```powershell
-git clone https://github.com/jiuyyds/DeskKite.git
-Set-Location DeskKite
+git clone https://github.com/jiuyyds/SteedDesk.git
+Set-Location SteedDesk
 
 npm --prefix windows/app ci
 
@@ -211,7 +211,7 @@ npm --prefix windows/app ci
 <a id="selfhost"></a>
 ## ☁️ 私有部署雲端控制面
 
-DeskKite 控制面僅傳遞低頻 HTTPS 信令，完全不經手畫面流量。可參考 [core/server/README.md](../../server/README.md) 部署至個人 Cloudflare 帳號：
+SteedDesk 控制面僅傳遞低頻 HTTPS 信令，完全不經手畫面流量。可參考 [core/server/README.md](../../server/README.md) 部署至個人 Cloudflare 帳號：
 
 ```powershell
 Set-Location core/server

@@ -115,9 +115,9 @@ export function LoginView({
     <div className="login-page">
       <div className="login-card">
         <div className="brand-header">
-          <img src={appIcon} alt="DeskKite" className="brand-logo-img" />
+          <img src={appIcon} alt="SteedDesk" className="brand-logo-img" />
           <div className="brand-copy">
-            <h1>DeskKite</h1>
+            <h1>SteedDesk</h1>
             <p className="muted">{t("tagline")}</p>
           </div>
           <select

@@ -1,7 +1,8 @@
-//! Portable DeskKite client and host logic. OS integration lives in the platform projects.
+//! Portable SteedDesk client and host logic. OS integration lives in the platform projects.
 pub mod adaptive;
 pub mod api;
 pub mod connection;
+pub mod lan;
 pub mod mesh;
 pub mod model;
 pub mod pairing;

@@ -1,14 +1,19 @@
 mod ocr;
 mod pipe_client;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use freedesk_core::api::{
     ApiClient, AuthSessionResponse, DeviceRecord, PatchDeviceRequest, PublicNode, RegisterDeviceRequest,
     TempPairingCreateResponse, TempPairingDestroyResponse, TempPairingJoinResponse,
     TempPairingStatusResponse, UserInfo,
 };
-use freedesk_core::connection::prepare_native_stream;
+use freedesk_core::connection::{
+    cancel_lan_control, gateway_port as default_gateway_port, poll_lan_control,
+    prepare_native_stream_with_candidates, request_lan_control as send_lan_control_request,
+    ConnectCandidates, LanRequestSubmitResult,
+};
+use freedesk_core::lan::{compute_pairing_tag, LanConsentStatus};
 use freedesk_core::model::{DisplayReport, StreamConnectResult};
 use freedesk_core::session::{apply_pairing_status, ActiveTempPairing};
 use freedesk_core::DEFAULT_API_BASE_URL;
@@ -51,11 +56,17 @@ struct FallbackSession {
     prefer_virtual_display: bool,
 }
 
+const MAIN_TRAY_ID: &str = "main-tray";
+const TRAY_ICON_STANDING: &[u8] = include_bytes!("../icons/tray-standing.png");
+const TRAY_ICON_REARING: &[u8] = include_bytes!("../icons/tray-rearing.png");
+const TRAY_ICON_GALLOPING: &[u8] = include_bytes!("../icons/tray-galloping.png");
+
 pub struct AppState {
     api: ApiClient,
     fallback: Arc<RwLock<Option<FallbackSession>>>,
     active_pairing: Arc<RwLock<Option<ActiveTempPairing>>>,
     active_clipboard: Arc<RwLock<Option<mpsc::UnboundedSender<ClipboardCommand>>>>,
+    last_tray_state: Mutex<String>,
 }
 
 impl AppState {
@@ -67,6 +78,7 @@ impl AppState {
             fallback: Arc::new(RwLock::new(None)),
             active_pairing: Arc::new(RwLock::new(None)),
             active_clipboard: Arc::new(RwLock::new(None)),
+            last_tray_state: Mutex::new("standing".to_string()),
         }
     }
 
@@ -78,24 +90,32 @@ impl AppState {
                 user: Some(s.user.clone()),
                 device_id: Some(s.device_id.clone()),
                 virtual_ip: None,
+                lan_ips: Vec::new(),
                 allow_remote: s.allow_remote,
                 keep_awake: s.keep_awake,
                 prefer_virtual_display: s.prefer_virtual_display,
+                lan_discoverable: true,
                 active_controlled_by: None,
                 active_controlling: None,
                 mesh_peers: Vec::new(),
+                lan_peers: Vec::new(),
+                pending_lan_request: None,
             },
             None => DaemonStatus {
                 logged_in: false,
                 user: None,
                 device_id: None,
                 virtual_ip: None,
+                lan_ips: Vec::new(),
                 allow_remote: true,
                 keep_awake: true,
                 prefer_virtual_display: false,
+                lan_discoverable: true,
                 active_controlled_by: None,
                 active_controlling: None,
                 mesh_peers: Vec::new(),
+                lan_peers: Vec::new(),
+                pending_lan_request: None,
             },
         }
     }
@@ -117,6 +137,7 @@ impl AppState {
                     os: freedesk_core::api::PLATFORM.into(),
                     device_pubkey: None,
                     virtual_ip: None,
+                    lan_ips: Vec::new(),
                     allow_remote: true,
                     prefer_virtual_display: false,
                 },
@@ -598,8 +619,79 @@ async fn check_update_now(state: State<'_, AppState>) -> Result<UpdateStatus, St
 }
 
 #[tauri::command]
-async fn start_remote_control(
+async fn set_lan_discoverable(enabled: bool) -> Result<(), String> {
+    match pipe_client::send_request(&IpcRequest::SetLanDiscoverable { enabled }).await {
+        Ok(resp) => resp.into_ack(),
+        Err(e) => Err(e),
+    }
+}
+
+#[tauri::command]
+async fn refresh_lan_peers() -> Result<(), String> {
+    match pipe_client::send_request(&IpcRequest::RefreshLanPeers).await {
+        Ok(resp) => resp.into_ack(),
+        Err(e) => Err(e),
+    }
+}
+
+#[tauri::command]
+async fn request_lan_control(
     target_ip: String,
+    gateway_port: Option<u16>,
+    controller_name: Option<String>,
+) -> Result<LanRequestSubmitResult, String> {
+    let port = gateway_port.unwrap_or_else(default_gateway_port);
+    let name = controller_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(local_hostname);
+    let controller_device_id = match pipe_client::send_request(&IpcRequest::GetStatus).await {
+        Ok(IpcResponse::Status { status }) => status.device_id,
+        _ => None,
+    };
+    send_lan_control_request(&target_ip, port, &name, controller_device_id.as_deref()).await
+}
+
+#[tauri::command]
+async fn poll_lan_control_request(
+    target_ip: String,
+    gateway_port: Option<u16>,
+    request_id: String,
+) -> Result<LanConsentStatus, String> {
+    let port = gateway_port.unwrap_or_else(default_gateway_port);
+    poll_lan_control(&target_ip, port, &request_id).await
+}
+
+#[tauri::command]
+async fn cancel_lan_control_request(
+    target_ip: String,
+    gateway_port: Option<u16>,
+    request_id: String,
+) -> Result<(), String> {
+    let port = gateway_port.unwrap_or_else(default_gateway_port);
+    cancel_lan_control(&target_ip, port, &request_id).await
+}
+
+#[tauri::command]
+async fn respond_lan_request(request_id: String, approve: bool) -> Result<(), String> {
+    match pipe_client::send_request(&IpcRequest::RespondLanRequest {
+        request_id,
+        approve,
+    })
+    .await
+    {
+        Ok(resp) => resp.into_ack(),
+        Err(e) => Err(e),
+    }
+}
+
+#[tauri::command]
+async fn start_remote_control(
+    target_ip: Option<String>,
+    lan_ips: Option<Vec<String>>,
+    expected_device_id: Option<String>,
+    expected_pairing_code: Option<String>,
+    gateway_port: Option<u16>,
     target_name: String,
     mesh_secret: Option<String>,
     quality_mode: String,
@@ -639,9 +731,32 @@ async fn start_remote_control(
         return Err("未找到安全组网密钥，请先登录或加入配对码会话".to_string());
     }
 
+    let mut merged_lan_ips = lan_ips.unwrap_or_default();
+    let virtual_ip = target_ip.filter(|s| !s.trim().is_empty());
+
     let (peers, controlled_by) = match pipe_client::send_request(&IpcRequest::GetStatus).await {
         Ok(IpcResponse::Status { status }) => {
-            if status.virtual_ip.is_none() && target_ip != "127.0.0.1" {
+            if let Some(ref exp_id) = expected_device_id {
+                if let Some(p) = status.lan_peers.iter().find(|p| &p.device_id == exp_id) {
+                    if !merged_lan_ips.contains(&p.lan_ip) {
+                        merged_lan_ips.insert(0, p.lan_ip.clone());
+                    }
+                }
+            }
+            if let Some(ref code) = expected_pairing_code {
+                let tag = compute_pairing_tag(code);
+                if let Some(p) = status
+                    .lan_peers
+                    .iter()
+                    .find(|p| p.pairing_code_tag.as_deref() == Some(tag.as_str()))
+                {
+                    if !merged_lan_ips.contains(&p.lan_ip) {
+                        merged_lan_ips.insert(0, p.lan_ip.clone());
+                    }
+                }
+            }
+            let is_loopback_target = virtual_ip.as_deref() == Some("127.0.0.1");
+            if status.virtual_ip.is_none() && merged_lan_ips.is_empty() && !is_loopback_target {
                 return Err(
                     "本机虚拟局域网 (EasyTier) 尚未就绪，请等待 3 秒并刷新设备列表后再试"
                         .to_string(),
@@ -651,7 +766,8 @@ async fn start_remote_control(
         }
         Ok(_) => (Vec::new(), None),
         Err(_) => {
-            if target_ip != "127.0.0.1" {
+            let is_loopback_target = virtual_ip.as_deref() == Some("127.0.0.1");
+            if merged_lan_ips.is_empty() && !is_loopback_target {
                 return Err(
                     "本机 FreeDeskService 守护服务未运行，无法接入虚拟局域网 (10.144.x.x)。请启动 FreeDeskService 系统服务或重新安装 FreeDesk 后重试"
                         .to_string(),
@@ -666,8 +782,14 @@ async fn start_remote_control(
         ));
     }
 
-    prepare_native_stream(
-        target_ip,
+    prepare_native_stream_with_candidates(
+        ConnectCandidates {
+            lan_ips: merged_lan_ips,
+            virtual_ip,
+            expected_device_id,
+            expected_pairing_code,
+            gateway_port,
+        },
         target_name,
         secret,
         quality_mode,
@@ -816,6 +938,8 @@ async fn open_remote_viewer(
     quality_mode: String,
     measured_mbps: f64,
     measured_rtt_ms: f64,
+    route: Option<String>,
+    view_only: Option<bool>,
 ) -> Result<(), String> {
     if let Ok(IpcResponse::Status { status }) = pipe_client::send_request(&IpcRequest::GetStatus).await
     {
@@ -831,9 +955,19 @@ async fn open_remote_viewer(
     if let Some(notice) = app.get_webview_window("controlled-notice") {
         let _ = notice.close();
     }
-    let controller = local_hostname();
+    let is_view_only = view_only.unwrap_or(false);
+    let base_controller = local_hostname();
+    let controller = if is_view_only {
+        format!("{base_controller} (仅观看)")
+    } else {
+        base_controller
+    };
+    let route_str = route
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "p2p".to_string());
     let url = format!(
-        "index.html#viewer?ip={}&port={}&secret={}&target={}&controller={}&width={}&height={}&fps={}&bitrate={}&mode={}&mbps={}&rtt={}",
+        "index.html#viewer?ip={}&port={}&secret={}&target={}&controller={}&width={}&height={}&fps={}&bitrate={}&mode={}&mbps={}&rtt={}&route={}&viewOnly={}",
         url_encode_component(&target_ip),
         stream_port,
         url_encode_component(&mesh_secret),
@@ -846,9 +980,16 @@ async fn open_remote_viewer(
         url_encode_component(&quality_mode),
         measured_mbps,
         measured_rtt_ms,
+        url_encode_component(&route_str),
+        if is_view_only { 1 } else { 0 },
     );
+    let title = if is_view_only {
+        format!("SteedDesk (仅观看) — {target_name}")
+    } else {
+        format!("SteedDesk — {target_name}")
+    };
     let window = WebviewWindowBuilder::new(&app, "viewer", WebviewUrl::App(url.into()))
-        .title(format!("DeskKite — {target_name}"))
+        .title(title)
         .inner_size(1280.0, 760.0)
         .min_inner_size(640.0, 400.0)
         .resizable(true)
@@ -862,16 +1003,20 @@ async fn open_remote_viewer(
     })
     .await;
 
-    // Start independent bidirectional shared clipboard channel (text + images + files)
     let clip_slot = Arc::clone(&state.active_clipboard);
-    start_controller_clipboard_sync(
-        app.clone(),
-        Arc::clone(&clip_slot),
-        target_ip,
-        stream_port,
-        mesh_secret,
-    )
-    .await;
+    if is_view_only {
+        stop_active_clipboard_sync(&clip_slot).await;
+    } else {
+        // Start independent bidirectional shared clipboard channel (text + images + files)
+        start_controller_clipboard_sync(
+            app.clone(),
+            Arc::clone(&clip_slot),
+            target_ip,
+            stream_port,
+            mesh_secret,
+        )
+        .await;
+    }
 
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::Destroyed = event {
@@ -965,6 +1110,8 @@ async fn activate_pairing(
     name: String,
     pairing: ActiveTempPairing,
     nodes: &[PublicNode],
+    pairing_code: Option<String>,
+    allow_lan_fallback: bool,
 ) -> Result<(), String> {
     let started = pipe_client::send_request(&IpcRequest::StartMesh {
         network_name: pairing.mesh_network_name.clone(),
@@ -972,17 +1119,20 @@ async fn activate_pairing(
         peer_uris: nodes.iter().map(|n| n.uri.clone()).collect(),
         hostname: Some(name),
         ipv4: Some(pairing.role.ipv4_cidr().into()),
+        pairing_code,
     })
     .await
     .and_then(IpcResponse::into_ack);
     if let Err(message) = started {
-        // Starting a temporary mesh may already have stopped the account mesh.
-        let _ = pipe_client::send_request(&IpcRequest::StopMesh).await;
-        let _ = state
-            .api
-            .destroy_temp_pairing(&pairing.code, &pairing.session_token)
-            .await;
-        return Err(message);
+        if !allow_lan_fallback {
+            // Starting a temporary mesh may already have stopped the account mesh.
+            let _ = pipe_client::send_request(&IpcRequest::StopMesh).await;
+            let _ = state
+                .api
+                .destroy_temp_pairing(&pairing.code, &pairing.session_token)
+                .await;
+            return Err(message);
+        }
     }
     *state.active_pairing.write().await = Some(pairing);
     Ok(())
@@ -999,13 +1149,25 @@ async fn create_temp_pairing(
     } else {
         host_name.trim().to_string()
     };
+    let local_lan_ips = match pipe_client::send_request(&IpcRequest::GetStatus).await {
+        Ok(IpcResponse::Status { status }) => status.lan_ips,
+        _ => Vec::new(),
+    };
     let resp = state
         .api
-        .create_temp_pairing(&name, prefer_virtual_display)
+        .create_temp_pairing_with_lan(&name, prefer_virtual_display, &local_lan_ips)
         .await
         .map_err(|e| e.to_string())?;
 
-    activate_pairing(&state, name, ActiveTempPairing::from(&resp), &resp.public_nodes).await?;
+    activate_pairing(
+        &state,
+        name,
+        ActiveTempPairing::from(&resp),
+        &resp.public_nodes,
+        Some(resp.code.clone()),
+        !local_lan_ips.is_empty(),
+    )
+    .await?;
     Ok(resp)
 }
 
@@ -1034,7 +1196,16 @@ async fn join_temp_pairing(
         .await
         .map_err(|e| e.to_string())?;
 
-    activate_pairing(&state, name, ActiveTempPairing::from(&resp), &resp.public_nodes).await?;
+    let has_lan = !resp.host.host_lan_ips.is_empty();
+    activate_pairing(
+        &state,
+        name,
+        ActiveTempPairing::from(&resp),
+        &resp.public_nodes,
+        None,
+        has_lan,
+    )
+    .await?;
     Ok(resp)
 }
 
@@ -1044,14 +1215,14 @@ async fn get_temp_pairing_status(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<TempPairingStatusResponse, String> {
-    let local_vip = match pipe_client::send_request(&IpcRequest::GetStatus).await {
-        Ok(IpcResponse::Status { status }) => status.virtual_ip,
-        _ => None,
+    let (local_vip, local_lan_ips) = match pipe_client::send_request(&IpcRequest::GetStatus).await {
+        Ok(IpcResponse::Status { status }) => (status.virtual_ip, status.lan_ips),
+        _ => (None, Vec::new()),
     };
 
     let resp = state
         .api
-        .get_temp_pairing_status(&code, &session_token, local_vip.as_deref())
+        .get_temp_pairing_status_with_lan(&code, &session_token, local_vip.as_deref(), &local_lan_ips)
         .await
         .map_err(|e| e.to_string())?;
     let ended = apply_pairing_status(&mut *state.active_pairing.write().await, &resp);
@@ -1111,7 +1282,7 @@ async fn open_control_toolbar(app: AppHandle, target_name: String) -> Result<(),
     }
     let url = format!("index.html#toolbar?target={}", url_encode_component(&target_name));
     WebviewWindowBuilder::new(&app, "toolbar", WebviewUrl::App(url.into()))
-        .title("DeskKite 工具条")
+        .title("SteedDesk 工具条")
         .inner_size(520.0, 44.0)
         .decorations(false)
         .always_on_top(true)
@@ -1142,7 +1313,7 @@ async fn open_controlled_notice(app: AppHandle, controller_name: String) -> Resu
         url_encode_component(&controller_name)
     );
     WebviewWindowBuilder::new(&app, "controlled-notice", WebviewUrl::App(url.into()))
-        .title("DeskKite 被控提示")
+        .title("SteedDesk 被控提示")
         .inner_size(480.0, 46.0)
         .decorations(false)
         .always_on_top(true)
@@ -1156,6 +1327,44 @@ async fn open_controlled_notice(app: AppHandle, controller_name: String) -> Resu
 #[tauri::command]
 async fn close_controlled_notice(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("controlled-notice") {
+        let _ = win.close();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_lan_consent_window(
+    app: AppHandle,
+    request_id: String,
+    controller_name: String,
+    controller_ip: String,
+    expires_at_ms: u64,
+) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("lan-consent") {
+        let _ = win.close();
+    }
+    let url = format!(
+        "index.html#lan-consent?requestId={}&name={}&ip={}&expiresAt={}",
+        url_encode_component(&request_id),
+        url_encode_component(&controller_name),
+        url_encode_component(&controller_ip),
+        expires_at_ms,
+    );
+    WebviewWindowBuilder::new(&app, "lan-consent", WebviewUrl::App(url.into()))
+        .title("SteedDesk 局域网连接请求")
+        .inner_size(440.0, 260.0)
+        .decorations(false)
+        .always_on_top(true)
+        .resizable(false)
+        .center()
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn close_lan_consent_window(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("lan-consent") {
         let _ = win.close();
     }
     Ok(())
@@ -1239,11 +1448,11 @@ mod single_instance {
         }
     }
 
-    /// Acquires a per-user Windows named mutex. Returns `None` if another DeskKite UI instance
+    /// Acquires a per-user Windows named mutex. Returns `None` if another SteedDesk UI instance
     /// is already running (after signaling it to restore and focus its main window).
     pub fn acquire_or_signal_existing() -> Option<SingleInstanceGuard> {
-        let mutex_name = to_wide("Local\\DeskKite_SingleInstance_Mutex_v1");
-        let event_name = to_wide("Local\\DeskKite_Activate_Event_v1");
+        let mutex_name = to_wide("Local\\SteedDesk_SingleInstance_Mutex_v1");
+        let event_name = to_wide("Local\\SteedDesk_Activate_Event_v1");
         unsafe {
             let mutex = CreateMutexW(null_mut(), 0, mutex_name.as_ptr());
             let already_exists = GetLastError() == ERROR_ALREADY_EXISTS;
@@ -1277,6 +1486,42 @@ mod single_instance {
     }
 }
 
+#[tauri::command]
+fn set_tray_state(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tray_state: String,
+) -> Result<(), String> {
+    let normalized = match tray_state.as_str() {
+        "rearing" => "rearing",
+        "galloping" => "galloping",
+        _ => "standing",
+    };
+
+    if let Ok(guard) = state.last_tray_state.lock() {
+        if *guard == normalized {
+            return Ok(());
+        }
+    }
+
+    let (bytes, tooltip) = match normalized {
+        "rearing" => (TRAY_ICON_REARING, "SteedDesk 千里马桌面 · 有可控设备在线"),
+        "galloping" => (TRAY_ICON_GALLOPING, "SteedDesk 千里马桌面 · 远控连接中"),
+        _ => (TRAY_ICON_STANDING, "SteedDesk 千里马桌面 · 待机中"),
+    };
+
+    if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
+        let img = tauri::image::Image::from_bytes(bytes).map_err(|e| e.to_string())?;
+        tray.set_icon(Some(img)).map_err(|e| e.to_string())?;
+        let _ = tray.set_tooltip(Some(tooltip));
+    }
+
+    if let Ok(mut guard) = state.last_tray_state.lock() {
+        *guard = normalized.to_string();
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
@@ -1302,13 +1547,13 @@ pub fn run() {
                 });
             }
 
-            let show_item = MenuItem::with_id(app, "show", "打开 DeskKite", true, None::<&str>)?;
+            let show_item = MenuItem::with_id(app, "show", "打开 SteedDesk", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
 
-            let mut tray_builder = TrayIconBuilder::new()
+            let mut tray_builder = TrayIconBuilder::with_id(MAIN_TRAY_ID)
                 .menu(&menu)
-                .tooltip("DeskKite")
+                .tooltip("SteedDesk 千里马桌面 · 待机中")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
@@ -1337,7 +1582,9 @@ pub fn run() {
                     }
                 });
 
-            if let Some(icon) = app.default_window_icon().cloned() {
+            if let Ok(img) = tauri::image::Image::from_bytes(TRAY_ICON_STANDING) {
+                tray_builder = tray_builder.icon(img);
+            } else if let Some(icon) = app.default_window_icon().cloned() {
                 tray_builder = tray_builder.icon(icon);
             }
             let _tray = tray_builder.build(app)?;
@@ -1370,6 +1617,12 @@ pub fn run() {
             set_allow_remote,
             set_keep_awake,
             set_prefer_virtual_display,
+            set_lan_discoverable,
+            refresh_lan_peers,
+            request_lan_control,
+            poll_lan_control_request,
+            cancel_lan_control_request,
+            respond_lan_request,
             get_display_status,
             get_runtime_status,
             get_update_status,
@@ -1391,11 +1644,14 @@ pub fn run() {
             open_control_toolbar,
             open_controlled_notice,
             close_controlled_notice,
+            open_lan_consent_window,
+            close_lan_consent_window,
             close_current_window,
             get_install_language,
+            set_tray_state,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running DeskKite application");
+        .expect("error while running SteedDesk application");
 
     #[cfg(windows)]
     drop(single_instance_guard);

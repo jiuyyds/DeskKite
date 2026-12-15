@@ -1,4 +1,4 @@
-# DeskKite for macOS
+# SteedDesk for macOS
 
 此目录预留给 macOS 主控端和被控端。后续在这里实现窗口、系统授权、网络接入、屏幕采集、编解码和键鼠适配。账号、配对、连接探测及串流消息统一使用[公共核心库](../core/README.md)。
 

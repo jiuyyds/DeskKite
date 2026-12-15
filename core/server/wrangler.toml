@@ -10,7 +10,7 @@ enabled = true
 
 [vars]
 ENVIRONMENT = "production"
-MAIL_FROM = "FreeDesk <noreply@xiaojiu.men>"
+MAIL_FROM = "SteedDesk <noreply@xiaojiu.men>"
 
 [[d1_databases]]
 binding = "DB"

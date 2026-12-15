@@ -1,6 +1,6 @@
 :root {
   color-scheme: light;
-  font-family: "MiSans VF", "MiSans", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, -apple-system, sans-serif;
   background: #f4f6fa;
   color: #0f172a;
   --brand: #2563eb;
@@ -35,7 +35,6 @@ body,
   padding: 0;
   height: 100%;
   overflow: hidden;
-  -webkit-font-smoothing: antialiased;
 }
 
 ::-webkit-scrollbar {
@@ -62,7 +61,8 @@ body,
 }
 
 .small {
-  font-size: 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
 }
 
 .loading-screen {
@@ -108,7 +108,7 @@ body,
   border-radius: 18px;
   padding: clamp(20px, 3vw, 28px);
   box-shadow: var(--shadow-md);
-  animation: viewEnter 0.34s var(--ease-out) both;
+  animation: viewEnter 0.34s var(--ease-out) backwards;
 }
 
 .brand-header {
@@ -232,7 +232,7 @@ body,
 }
 
 .panel-fade {
-  animation: panelFade 0.22s var(--ease-out) both;
+  animation: panelFade 0.22s var(--ease-out) backwards;
 }
 
 .panel-stack {
@@ -474,7 +474,7 @@ body,
   border-radius: 10px;
   font-size: 13px;
   word-break: break-word;
-  animation: alertSlideIn 0.22s var(--ease-out) both;
+  animation: alertSlideIn 0.22s var(--ease-out) backwards;
 }
 
 .alert.error {
@@ -593,7 +593,7 @@ body,
 }
 
 .view-transition {
-  animation: viewEnter 0.26s var(--ease-out) both;
+  animation: viewEnter 0.26s var(--ease-out) backwards;
 }
 
 /* Dashboard */
@@ -742,7 +742,7 @@ body,
   flex-direction: column;
   gap: 12px;
   box-shadow: var(--shadow-sm);
-  animation: cardEnter 0.3s var(--ease-out) both;
+  animation: cardEnter 0.3s var(--ease-out) backwards;
   animation-delay: calc(var(--card-idx, 0) * 40ms);
   transition:
     transform 0.22s var(--ease-out),
@@ -897,6 +897,11 @@ body,
   min-width: 0;
 }
 
+.btn-view-only {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .empty-card {
   background: var(--surface);
   border: 1px dashed var(--border-strong);
@@ -904,26 +909,12 @@ body,
   padding: 40px 24px;
   text-align: center;
   color: #64748b;
-  animation: panelFade 0.25s var(--ease-out) both;
+  animation: panelFade 0.25s var(--ease-out) backwards;
 }
 
 .empty-card h4 {
   margin: 12px 0 6px;
   color: #0f172a;
-}
-
-.preview-strip {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding-top: 8px;
-}
-
-.preview-strip .muted {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
 }
 
 /* Settings */
@@ -938,6 +929,7 @@ body,
 .settings-page h2 {
   margin: 0;
   font-size: 20px;
+  font-weight: 600;
 }
 
 .settings-group {
@@ -954,6 +946,7 @@ body,
 .settings-group h3 {
   margin: 0;
   font-size: 14px;
+  font-weight: 600;
   color: #475569;
 }
 
@@ -967,6 +960,14 @@ body,
 .setting-item > div {
   min-width: 0;
   flex: 1;
+}
+
+.setting-item strong {
+  display: inline-block;
+  font-size: 14px;
+  font-weight: 600;
+  color: #0f172a;
+  line-height: 1.4;
 }
 
 .setting-item > div .muted {
@@ -1462,7 +1463,7 @@ body,
   font-weight: 500;
   pointer-events: none;
   z-index: 20;
-  animation: panelFade 0.2s var(--ease-out) both;
+  animation: panelFade 0.2s var(--ease-out) backwards;
 }
 
 .viewer-clip-toast {
@@ -1482,7 +1483,7 @@ body,
   font-size: 12px;
   box-shadow: 0 10px 28px rgba(2, 6, 23, 0.45);
   z-index: 25;
-  animation: panelFade 0.2s var(--ease-out) both;
+  animation: panelFade 0.2s var(--ease-out) backwards;
 }
 
 .viewer-clip-toast-row {
@@ -1528,7 +1529,7 @@ body,
   color: #e2e8f0;
   font-size: 14px;
   pointer-events: none;
-  animation: panelFade 0.25s var(--ease-out) both;
+  animation: panelFade 0.25s var(--ease-out) backwards;
 }
 
 /* OCR Region Selection & Result Panel */
@@ -1584,7 +1585,7 @@ body,
   border: 1px solid rgba(56, 189, 248, 0.38);
   color: #f1f5f9;
   box-shadow: 0 14px 36px rgba(2, 6, 23, 0.55);
-  animation: panelFade 0.18s var(--ease-out) both;
+  animation: panelFade 0.18s var(--ease-out) backwards;
 }
 
 .viewer-ocr-panel-head {
@@ -1645,7 +1646,7 @@ body,
   backdrop-filter: blur(12px);
   border: 1px solid rgba(56, 189, 248, 0.35);
   box-shadow: 0 16px 40px rgba(2, 6, 23, 0.65);
-  animation: panelFade 0.18s var(--ease-out) both;
+  animation: panelFade 0.18s var(--ease-out) backwards;
 }
 
 .viewer-terminal-head {
@@ -1750,7 +1751,7 @@ body,
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
@@ -1761,7 +1762,7 @@ body,
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: none;
   }
 }
 
@@ -1772,7 +1773,7 @@ body,
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
@@ -1783,7 +1784,7 @@ body,
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
@@ -1958,4 +1959,114 @@ body,
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* LAN Direct & Nearby Discovery */
+.route-chip.lan {
+  background: rgba(16, 185, 129, 0.14);
+  color: #059669;
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  font-weight: 600;
+}
+
+.viewer-badge.lan {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.viewer-badge.view-only {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.viewer-canvas.view-only {
+  cursor: default;
+}
+
+.nearby-lan-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.nearby-empty {
+  padding: 20px 18px;
+}
+
+.lan-waiting-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* LAN Consent Approval Window */
+.lan-consent-card {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 18px 20px;
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 12px;
+  box-sizing: border-box;
+  gap: 12px;
+}
+
+.lan-consent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  user-select: none;
+}
+
+.lan-consent-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+}
+
+.lan-consent-icon {
+  color: #38bdf8;
+}
+
+.lan-consent-timer {
+  font-size: 12px;
+  font-weight: 600;
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.3);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.lan-consent-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lan-consent-desc {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: #e2e8f0;
+}
+
+.lan-consent-body .muted {
+  color: #94a3b8;
+  margin: 0;
+}
+
+.lan-consent-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
 }

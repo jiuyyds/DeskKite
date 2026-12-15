@@ -428,7 +428,7 @@ mod tests {
 
     #[test]
     fn collects_nested_folder_and_files_preserving_structure() {
-        let base = std::env::temp_dir().join(format!("deskkite_clip_test_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("steeddesk_clip_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let folder = base.join("FolderA");
         std::fs::create_dir_all(folder.join("sub")).unwrap();

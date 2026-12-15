@@ -128,7 +128,7 @@ unsafe extern "system" fn curtain_wnd_proc(
                 SetBkMode(hdc, TRANSPARENT as i32);
                 SetTextColor(hdc, 0x004A_4A4A); // Subtle dark-gray text on black curtain
                 let mut text = to_wide_null(
-                    "DeskKite 隐私屏保护中  ·  按 Ctrl + Alt + Shift + P 可随时退出",
+                    "SteedDesk 隐私屏保护中  ·  按 Ctrl + Alt + Shift + P 可随时退出",
                 );
                 let mut rc = ps.rcPaint;
                 DrawTextW(
@@ -147,7 +147,7 @@ unsafe extern "system" fn curtain_wnd_proc(
 }
 
 static REGISTER_CURTAIN_CLASS: Once = Once::new();
-const CURTAIN_CLASS_NAME: &str = "DeskKitePrivacyCurtainV1";
+const CURTAIN_CLASS_NAME: &str = "SteedDeskPrivacyCurtainV1";
 
 struct CurtainWindow(HWND);
 
@@ -185,7 +185,7 @@ impl PrivacyCurtainHandle {
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
 
         let thread = std::thread::Builder::new()
-            .name("deskkite-privacy".to_string())
+            .name("steeddesk-privacy".to_string())
             .spawn(move || {
                 let class_wide = to_wide_null(CURTAIN_CLASS_NAME);
                 let hinst = unsafe { GetModuleHandleW(null()) };

@@ -150,11 +150,11 @@ mod tests {
 
     #[test]
     fn joins_cjk_without_extra_spaces_and_keeps_latin_spaces() {
-        let words: Vec<String> = vec!["你好", "世界", "DeskKite", "v0.2.3", "测试"]
+        let words: Vec<String> = vec!["你好", "世界", "SteedDesk", "v0.2.3", "测试"]
             .into_iter()
             .map(String::from)
             .collect();
-        assert_eq!(join_ocr_words(&words), "你好世界DeskKite v0.2.3测试");
+        assert_eq!(join_ocr_words(&words), "你好世界SteedDesk v0.2.3测试");
     }
 
     #[test]

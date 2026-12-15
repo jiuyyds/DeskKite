@@ -24,7 +24,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 pub fn current_build() -> u64 {
-    option_env!("DESKKITE_BUILD")
+    option_env!("STEEDDESK_BUILD")
+        .or(option_env!("DESKKITE_BUILD"))
         .and_then(|s| s.trim().parse::<u64>().ok())
         .filter(|&v| v > 0)
         .unwrap_or(1)
@@ -165,7 +166,8 @@ pub fn spawn_updater(
     daemon_state: Arc<RwLock<DaemonState>>,
     is_service_mode: bool,
 ) -> (UpdaterController, Vec<JoinHandle<()>>) {
-    let auto_update_enabled = std::env::var("DESKKITE_DISABLE_AUTO_UPDATE")
+    let auto_update_enabled = std::env::var("STEEDDESK_DISABLE_AUTO_UPDATE")
+        .or_else(|_| std::env::var("DESKKITE_DISABLE_AUTO_UPDATE"))
         .map(|v| v.trim() != "1" && !v.eq_ignore_ascii_case("true"))
         .unwrap_or(true);
 
@@ -506,8 +508,8 @@ async fn download_and_verify(
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
         .collect();
-    let final_path = dir.join(format!("deskkite-{safe_ver}-b{}.{ext}", release.build));
-    let part_path = dir.join(format!("deskkite-{safe_ver}-b{}.{ext}.part", release.build));
+    let final_path = dir.join(format!("steeddesk-{safe_ver}-b{}.{ext}", release.build));
+    let part_path = dir.join(format!("steeddesk-{safe_ver}-b{}.{ext}.part", release.build));
 
     // Reuse already-downloaded file if its SHA-256 already matches
     if final_path.is_file() {
@@ -636,7 +638,7 @@ function Write-Log([string]$msg) {{
 
 Write-Log "=== Starting silent update to v$Version build $Build ($Kind) ==="
 
-$uiProcs = @(Get-Process -Name 'DeskKite' -ErrorAction SilentlyContinue)
+$uiProcs = @(Get-Process -Name 'SteedDesk','DeskKite' -ErrorAction SilentlyContinue)
 $wasUiRunning = $uiProcs.Count -gt 0
 $wasUiVisible = ($uiProcs | Where-Object {{ $_.MainWindowHandle -ne 0 }}).Count -gt 0
 Write-Log "UI state before update: running=$wasUiRunning visible=$wasUiVisible"
@@ -681,7 +683,7 @@ try {{
         Start-Sleep -Milliseconds 500
     }}
 
-    Get-Process -Name 'DeskKite','freedesk-daemon' -ErrorAction SilentlyContinue | ForEach-Object {{
+    Get-Process -Name 'SteedDesk','DeskKite','freedesk-daemon' -ErrorAction SilentlyContinue | ForEach-Object {{
         try {{
             $p = $_.Path
             if (-not $p -or $p.StartsWith($InstallDir, [System.StringComparison]::OrdinalIgnoreCase)) {{
@@ -819,9 +821,9 @@ mod tests {
 
     #[test]
     fn verifies_sha256_of_temp_file() {
-        let tmp = std::env::temp_dir().join(format!("deskkite_sha_test_{}.bin", std::process::id()));
-        std::fs::write(&tmp, b"hello deskkite auto-updater").unwrap();
-        let expected = hex::encode(Sha256::digest(b"hello deskkite auto-updater"));
+        let tmp = std::env::temp_dir().join(format!("steeddesk_sha_test_{}.bin", std::process::id()));
+        std::fs::write(&tmp, b"hello steeddesk auto-updater").unwrap();
+        let expected = hex::encode(Sha256::digest(b"hello steeddesk auto-updater"));
         assert!(verify_file_sha256(&tmp, &expected).unwrap());
         assert!(!verify_file_sha256(&tmp, &"0".repeat(64)).unwrap());
         let _ = std::fs::remove_file(&tmp);

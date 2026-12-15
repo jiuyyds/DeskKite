@@ -1,19 +1,19 @@
 <div align="center">
 
-<img src="../../../windows/app/src-tauri/icons/icon.png" width="96" height="96" alt="DeskKite" />
+<img src="../../../windows/app/src-tauri/icons/icon.png" width="96" height="96" alt="SteedDesk" />
 
-<h1>DeskKite</h1>
+<h1>SteedDesk</h1>
 
 <p><strong>オープンソース・広告なし・PIN不要・ネイティブ超高画質・低遅延の双方向オールインワンリモートデスクトップ</strong></p>
 
-[![Latest Release](https://img.shields.io/github/v/release/jiuyyds/DeskKite?include_prereleases&style=flat-square&color=2563eb&label=Release)](https://github.com/jiuyyds/DeskKite/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/jiuyyds/SteedDesk?include_prereleases&style=flat-square&color=2563eb&label=Release)](https://github.com/jiuyyds/SteedDesk/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-orange?style=flat-square)](../../../LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/jiuyyds/DeskKite/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/jiuyyds/SteedDesk/releases/latest)
 [![Engine](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%20v2-DEA584?style=flat-square&logo=rust)](../../../Cargo.toml)
 [![Streaming](https://img.shields.io/badge/Stream-DXGI%20%2B%20H.264%20MFT%20%2B%20WebCodecs-10B981?style=flat-square)](../../../windows/daemon/src/native_stream/mod.rs)
 [![Mesh](https://img.shields.io/badge/Mesh-EasyTier%20P2P-6366F1?style=flat-square)](../../../windows/daemon/src/easytier.rs)
 [![Languages](https://img.shields.io/badge/i18n-8%20Languages-EC4899?style=flat-square)](./README.en.md)
-[![Downloads](https://img.shields.io/github/downloads/jiuyyds/DeskKite/total?style=flat-square&color=16a34a&label=Downloads)](https://github.com/jiuyyds/DeskKite/releases)
+[![Downloads](https://img.shields.io/github/downloads/jiuyyds/SteedDesk/total?style=flat-square&color=16a34a&label=Downloads)](https://github.com/jiuyyds/SteedDesk/releases)
 
 <p>
   <a href="../../../README.md">简体中文</a> ·
@@ -41,7 +41,7 @@
 
 ---
 
-**DeskKite** は、個人開発者、リモートワーク、家族や友人へのリモートサポート向けに設計されたオープンソースのリモートデスクトップクライアントです。約 `30.7 MB` の単一 Windows インストーラーで**操作側（コントローラー）と被操作側（ホスト）の双方**を統合。純粋な Rust 製ネイティブ H.264 ストリーミングエンジン、WebCodecs ハードウェアデコーダー、EasyTier P2P 暗号化仮想 LAN、および Windows システムサービス常駐を内蔵し、**外部ストリーミングソフト・ポート開放・4桁 PIN 入力なし**でロック画面や UAC 昇格ダイアログも快適に操作できます。
+**SteedDesk** は、個人開発者、リモートワーク、家族や友人へのリモートサポート向けに設計されたオープンソースのリモートデスクトップクライアントです。約 `30.7 MB` の単一 Windows インストーラーで**操作側（コントローラー）と被操作側（ホスト）の双方**を統合。純粋な Rust 製ネイティブ H.264 ストリーミングエンジン、WebCodecs ハードウェアデコーダー、EasyTier P2P 暗号化仮想 LAN、および Windows システムサービス常駐を内蔵し、**外部ストリーミングソフト・ポート開放・4桁 PIN 入力なし**でロック画面や UAC 昇格ダイアログも快適に操作できます。
 
 ---
 
@@ -78,7 +78,7 @@
 <a id="comparison"></a>
 ## 📊 比較
 
-| 機能・項目 | **DeskKite** | 商用リモートソフト（無料版） | 手動 Sunshine + Moonlight |
+| 機能・項目 | **SteedDesk** | 商用リモートソフト（無料版） | 手動 Sunshine + Moonlight |
 | :--- | :---: | :---: | :---: |
 | **オープンソース / 広告・速度制限なし** | ✅ GPL-3.0 | ❌ 帯域制限や広告表示あり | ✅ オープンソース（複数構成） |
 | **ゼロ設定の導入** | ✅ 単一インストーラー、PIN/IP 不要 | ✅ 簡単 | ❌ VPN・証明書・PIN 手動設定が必要 |
@@ -133,7 +133,7 @@ flowchart TB
 - **GPU（推奨）**：Media Foundation H.264 ハードウェアエンコード対応の NVIDIA / Intel / AMD GPU（非対応時はソフトウェアエンコードへ自動切替）
 
 ### 最新リリース（`v0.1.0`）
-1. [GitHub Releases](https://github.com/jiuyyds/DeskKite/releases/latest) からインストーラーをダウンロード（直接リンク：[FreeDesk_0.1.0_x64-setup.exe](https://github.com/jiuyyds/DeskKite/releases/latest/download/FreeDesk_0.1.0_x64-setup.exe)）。
+1. [GitHub Releases](https://github.com/jiuyyds/SteedDesk/releases/latest) からインストーラーをダウンロード（直接リンク：[FreeDesk_0.1.0_x64-setup.exe](https://github.com/jiuyyds/SteedDesk/releases/latest/download/FreeDesk_0.1.0_x64-setup.exe)）。
 2. インストーラーを起動して言語（8 言語対応）を選択し、UAC 確認ダイアログで **「はい」** をクリックすると `FreeDeskService` まで自動インストールされます。
 
 | ファイル名 | バージョン | サイズ | SHA-256 |
@@ -146,7 +146,7 @@ flowchart TB
 ## 🚀 クイックスタート
 
 ### 方法 1：同一アカウントでの常時接続
-1. 2 台の Windows PC に **DeskKite** をインストールして起動します。
+1. 2 台の Windows PC に **SteedDesk** をインストールして起動します。
 2. 同じメールアドレス（**メール認証コード** または **パスワード**）でログインし、各 PC のデバイス名を確認します。
 3. **「マイデバイス」** 一覧で対象 PC が緑色のオンライン状態になったら **「デスクトップを操作」** をクリックします。
 4. 帯域計測後、1〜2 秒でネイティブ画質のリモートデスクトップが表示されます。
@@ -165,8 +165,8 @@ flowchart TB
 **前提条件**：Rust 1.80+、Node.js 20+、Windows 10/11 SDK（MSVC ビルドツール）。
 
 ```powershell
-git clone https://github.com/jiuyyds/DeskKite.git
-Set-Location DeskKite
+git clone https://github.com/jiuyyds/SteedDesk.git
+Set-Location SteedDesk
 
 npm --prefix windows/app ci
 

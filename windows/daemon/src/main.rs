@@ -4,6 +4,8 @@ mod display;
 mod easytier;
 mod host_gateway;
 mod ipc_server;
+mod lan_discovery;
+mod lan_network;
 mod native_stream;
 mod power;
 mod runtime_paths;
@@ -15,7 +17,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use freedesk_core::api::ApiClient;
-use tokio::sync::{mpsc, Mutex, RwLock};
+use freedesk_core::lan::LanConsentManager;
+use tokio::sync::{mpsc, Mutex, Notify, RwLock};
 use tracing::{error, info, warn};
 use windows_service::service::{
     ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType,
@@ -31,6 +34,8 @@ use crate::host_gateway::{disconnect_capture_agent, probe_capture_health, run_ho
 use crate::ipc_server::{
     run_named_pipe_server, start_account_mesh_if_possible, DaemonContext, DaemonState,
 };
+use crate::lan_discovery::run_lan_discovery;
+use crate::lan_network::{collect_lan_ip_strings, load_or_create_machine_id};
 use crate::native_stream::server::run_capture_agent;
 use crate::power::set_keep_awake;
 use crate::runtime_paths::RuntimePaths;
@@ -86,9 +91,15 @@ fn main() {
 
     if args.iter().any(|a| a == "--launch-ui") {
         let start_in_tray = args.iter().any(|a| a == "--tray");
-        let ui_exe = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("DeskKite.exe")));
+        let ui_exe = std::env::current_exe().ok().and_then(|p| {
+            let dir = p.parent()?;
+            let steed = dir.join("SteedDesk.exe");
+            if steed.is_file() {
+                Some(steed)
+            } else {
+                Some(dir.join("DeskKite.exe"))
+            }
+        });
         match ui_exe {
             Some(path) => match capture_agent_supervisor::launch_ui_in_active_session(&path, start_in_tray) {
                 Ok(()) => std::process::exit(0),
@@ -98,7 +109,7 @@ fn main() {
                 }
             },
             None => {
-                eprintln!("LAUNCH_UI_ERROR: could not resolve DeskKite.exe path");
+                eprintln!("LAUNCH_UI_ERROR: could not resolve SteedDesk.exe path");
                 std::process::exit(1);
             }
         }
@@ -228,11 +239,22 @@ async fn run_daemon_loop(
     }
 
     let api_for_updater = api.clone();
+    let initial_discoverable = session.as_ref().map(|s| s.lan_discoverable).unwrap_or(true);
+    let initial_lan_ips = collect_lan_ip_strings();
+    let local_machine_id = load_or_create_machine_id();
     let state = Arc::new(RwLock::new(DaemonState {
         api,
         session,
         access_token,
         virtual_ip: None,
+        local_machine_id,
+        lan_ips: initial_lan_ips,
+        lan_peers: Vec::new(),
+        lan_discoverable: initial_discoverable,
+        active_pairing_code: None,
+        lan_consent: LanConsentManager::new(),
+        last_ui_poll: None,
+        lan_scan_notify: Arc::new(Notify::new()),
         active_controlled_by: None,
         controlled_since: None,
         active_controlling: None,
@@ -284,9 +306,14 @@ async fn run_daemon_loop(
 
     let gw_state = Arc::clone(&state);
     let gw_handle = tokio::spawn(async move {
-        if let Err(e) = run_host_gateway(gw_state).await {
+        if let Err(e) = run_host_gateway(gw_state, is_service_mode).await {
             error!("Host gateway exited: {e}");
         }
+    });
+
+    let lan_ctx = ctx.clone();
+    let lan_handle = tokio::spawn(async move {
+        run_lan_discovery(lan_ctx).await;
     });
 
     // Periodic EasyTier peer telemetry + capture agent session watchdog
@@ -356,14 +383,17 @@ async fn run_daemon_loop(
                             guard.access_token.clone(),
                             guard.session.as_ref().map(|s| s.device_id.clone()),
                             guard.virtual_ip.clone(),
+                            guard.lan_ips.clone(),
                         ))
                     } else {
                         None
                     }
                 };
 
-                if let Some((api, Some(token), Some(dev_id), Some(new_ip))) = changed_vip {
-                    let _ = api.heartbeat(&token, &dev_id, Some(&new_ip)).await;
+                if let Some((api, Some(token), Some(dev_id), Some(new_ip), lan_ips)) = changed_vip {
+                    let _ = api
+                        .heartbeat_with_lan(&token, &dev_id, Some(&new_ip), &lan_ips)
+                        .await;
                 }
             } else {
                 {
@@ -397,17 +427,21 @@ async fn run_daemon_loop(
         let mut interval = tokio::time::interval(Duration::from_secs(30));
         loop {
             interval.tick().await;
-            let (api, token, dev_id, vip) = {
+            let (api, token, dev_id, vip, lan_ips) = {
                 let guard = hb_state.read().await;
                 (
                     guard.api.clone(),
                     guard.access_token.clone(),
                     guard.session.as_ref().map(|s| s.device_id.clone()),
                     guard.virtual_ip.clone(),
+                    guard.lan_ips.clone(),
                 )
             };
             if let (Some(token), Some(dev_id)) = (token, dev_id) {
-                match api.heartbeat(&token, &dev_id, vip.as_deref()).await {
+                match api
+                    .heartbeat_with_lan(&token, &dev_id, vip.as_deref(), &lan_ips)
+                    .await
+                {
                     Ok(resp) => {
                         if let Some(rel) = resp.latest_release {
                             hb_updater.notify_release(rel);
@@ -432,6 +466,7 @@ async fn run_daemon_loop(
 
     pipe_handle.abort();
     gw_handle.abort();
+    lan_handle.abort();
     mesh_handle.abort();
     hb_handle.abort();
     for h in updater_handles {

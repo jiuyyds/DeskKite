@@ -96,6 +96,7 @@ pub struct StreamOptions {
     pub bitrate_kbps: u32,
     pub prefer_hevc: bool,
     pub auto_abr: bool,
+    pub view_only: bool,
 }
 
 impl StreamOptions {
@@ -118,6 +119,10 @@ impl StreamOptions {
                 .get("abr")
                 .map(|s| s != "0" && !s.eq_ignore_ascii_case("false"))
                 .unwrap_or(true),
+            view_only: params
+                .get("view_only")
+                .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+                .unwrap_or(false),
         }
     }
 
@@ -255,5 +260,13 @@ mod tests {
         assert!(options.auto_abr);
         assert!(!options.user_res_locked());
         assert!(!options.prefer_hevc);
+        assert!(!options.view_only);
+    }
+
+    #[test]
+    fn parses_view_only_flag_from_query() {
+        assert!(StreamOptions::from_query(&parse_query_params("view_only=1")).view_only);
+        assert!(StreamOptions::from_query(&parse_query_params("view_only=TRUE")).view_only);
+        assert!(!StreamOptions::from_query(&parse_query_params("view_only=0")).view_only);
     }
 }

@@ -15,5 +15,5 @@ pub fn default_host_staging_dir() -> PathBuf {
 }
 
 pub fn default_controller_staging_dir() -> PathBuf {
-    std::env::temp_dir().join("DeskKite").join("clipboard")
+    std::env::temp_dir().join("SteedDesk").join("clipboard")
 }

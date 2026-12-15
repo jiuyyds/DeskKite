@@ -4,6 +4,50 @@ export interface UserInfo {
   created_at: number;
 }
 
+export type RouteKind = "lan" | "p2p" | "relay";
+
+export interface LanPeer {
+  device_id: string;
+  device_name: string;
+  hostname: string;
+  os: string;
+  lan_ip: string;
+  gateway_port: number;
+  stream_port: number;
+  allow_remote: boolean;
+  busy: boolean;
+  discoverable: boolean;
+  same_account: boolean;
+  pairing_code_tag?: string | null;
+  last_seen_ms: number;
+}
+
+export interface PendingLanRequest {
+  request_id: string;
+  controller_name: string;
+  controller_ip: string;
+  controller_device_id?: string | null;
+  created_at_ms: number;
+  expires_at_ms: number;
+}
+
+export interface LanRequestSubmitResult {
+  request_id: string;
+  expires_in_ms: number;
+}
+
+export type LanConsentStatus =
+  | { status: "pending"; remaining_ms: number }
+  | {
+      status: "approved";
+      session_secret: string;
+      stream_port: number;
+      host_name: string;
+      device_id: string;
+    }
+  | { status: "rejected"; reason: string }
+  | { status: "expired" };
+
 export interface MeshPeerStatus {
   ipv4: string;
   hostname: string;
@@ -18,12 +62,16 @@ export interface DaemonStatus {
   user: UserInfo | null;
   device_id: string | null;
   virtual_ip: string | null;
+  lan_ips?: string[];
   allow_remote: boolean;
   keep_awake: boolean;
   prefer_virtual_display: boolean;
+  lan_discoverable?: boolean;
   active_controlled_by: string | null;
   active_controlling?: string | null;
   mesh_peers: MeshPeerStatus[];
+  lan_peers?: LanPeer[];
+  pending_lan_request?: PendingLanRequest | null;
 }
 
 export interface DisplayItem {
@@ -53,6 +101,7 @@ export interface DeviceRecord {
   os: string;
   device_pubkey: string | null;
   virtual_ip: string | null;
+  lan_ips?: string[];
   allow_remote: boolean;
   prefer_virtual_display: boolean;
   last_seen_at: number;
@@ -87,6 +136,7 @@ export interface PublicNode {
 export interface TempPairingHostInfo {
   host_name: string;
   host_virtual_ip: string | null;
+  host_lan_ips?: string[];
   prefer_virtual_display: boolean;
 }
 
@@ -119,6 +169,7 @@ export interface TempPairingStatusResponse {
   status: "waiting" | "paired" | "destroyed";
   host_name: string;
   host_virtual_ip: string | null;
+  host_lan_ips?: string[];
   host_prefer_virtual_display: boolean;
   controller_name: string | null;
   controller_virtual_ip: string | null;
@@ -145,7 +196,7 @@ export interface ActiveTempPairing {
 }
 
 export interface QualityTier {
-  id: "ultra" | "high" | "balanced" | "smooth";
+  id: "lan" | "ultra" | "high" | "balanced" | "smooth";
   label: string;
   width: number;
   height: number;
@@ -188,10 +239,11 @@ export interface StreamConnectResult {
   measured_mbps: number;
   measured_rtt_ms: number;
   is_p2p: boolean;
+  route?: RouteKind;
   used_virtual_display: boolean;
 }
 
-export type QualityMode = "auto" | "ultra" | "high" | "balanced" | "smooth";
+export type QualityMode = "auto" | "lan" | "ultra" | "high" | "balanced" | "smooth";
 
 export interface ClipboardUiEvent {
   kind:

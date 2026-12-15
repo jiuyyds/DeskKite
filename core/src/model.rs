@@ -33,6 +33,15 @@ pub struct MeshPeerStatus {
     pub loss_rate_pct: Option<f64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteKind {
+    Lan,
+    #[default]
+    P2p,
+    Relay,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamConnectResult {
     pub target_ip: String,
@@ -44,5 +53,7 @@ pub struct StreamConnectResult {
     pub measured_mbps: f64,
     pub measured_rtt_ms: f64,
     pub is_p2p: bool,
+    #[serde(default)]
+    pub route: RouteKind,
     pub used_virtual_display: bool,
 }

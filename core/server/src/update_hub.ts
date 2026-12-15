@@ -3,7 +3,7 @@ import type { Env, ReleasePayload } from "./types";
 
 /**
  * Hibernated WebSocket hub that holds lightweight persistent connections from all online
- * DeskKite installations and broadcasts new release manifests the instant a package is published.
+ * SteedDesk installations and broadcasts new release manifests the instant a package is published.
  */
 export class UpdateHub extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {

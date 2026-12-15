@@ -97,6 +97,11 @@ export function SettingsView({
     await api.setPreferVirtualDisplay(prefer);
   }
 
+  async function toggleLanDiscoverable(enabled: boolean) {
+    onStatusChange({ ...status, lan_discoverable: enabled });
+    await api.setLanDiscoverable(enabled);
+  }
+
   return (
     <div className="settings-page">
       <h2>{t("settingsTitle")}</h2>
@@ -175,6 +180,18 @@ export function SettingsView({
             <p className="muted small">{t("audioDesc")}</p>
           </div>
           <span className="pill-static">{t("audioBadge")}</span>
+        </div>
+        <div className="setting-item">
+          <div>
+            <strong>{t("lanDiscoverableTitle")}</strong>
+            <p className="muted small">{t("lanDiscoverableDesc")}</p>
+          </div>
+          <input
+            type="checkbox"
+            className="toggle-switch"
+            checked={status.lan_discoverable ?? true}
+            onChange={(e) => void toggleLanDiscoverable(e.target.checked)}
+          />
         </div>
       </section>
 

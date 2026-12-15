@@ -3,21 +3,26 @@ import {
   ArrowLeft,
   Check,
   Copy,
+  Eye,
   Link2,
   Monitor,
   MonitorUp,
   Play,
   Power,
   ShieldCheck,
+  Zap,
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import { api } from "../tauriApi";
-import type { QualityMode, TempPairingStatusResponse } from "../types";
+import type { LanPeer, QualityMode, TempPairingStatusResponse } from "../types";
+import { NearbyLanPanel } from "./NearbyLanPanel";
 
 interface TempPairingViewProps {
   defaultHostname: string;
   isGuest: boolean;
   activeControlledBy?: string | null;
+  lanPeers?: LanPeer[];
+  onRefresh?: () => Promise<void>;
   onBackToLogin?: () => void;
 }
 
@@ -31,6 +36,7 @@ interface PairingSessionUi {
   status: "waiting" | "paired" | "destroyed";
   hostName: string;
   hostVirtualIp: string | null;
+  hostLanIps: string[];
   hostPreferVirtualDisplay: boolean;
   controllerName: string | null;
   controllerVirtualIp: string | null;
@@ -40,11 +46,13 @@ export function TempPairingView({
   defaultHostname,
   isGuest,
   activeControlledBy,
+  lanPeers = [],
+  onRefresh,
   onBackToLogin,
 }: TempPairingViewProps) {
   const { t } = useI18n();
   const [roleTab, setRoleTab] = useState<"host" | "controller">("host");
-  const [localAlias, setLocalAlias] = useState(defaultHostname || "DeskKite PC");
+  const [localAlias, setLocalAlias] = useState(defaultHostname || "SteedDesk PC");
   const [preferVirtualDisplay, setPreferVirtualDisplay] = useState(false);
   const [joinCodeInput, setJoinCodeInput] = useState("");
   const [qualityMode, setQualityMode] = useState<QualityMode>("auto");
@@ -77,6 +85,7 @@ export function TempPairingView({
           status: st.status,
           hostName: st.host_name,
           hostVirtualIp: st.host_virtual_ip,
+          hostLanIps: st.host_lan_ips ?? [],
           hostPreferVirtualDisplay: st.host_prefer_virtual_display,
           controllerName: st.controller_name,
           controllerVirtualIp: st.controller_virtual_ip,
@@ -106,6 +115,7 @@ export function TempPairingView({
                 status: st.status,
                 hostName: st.host_name,
                 hostVirtualIp: st.host_virtual_ip,
+                hostLanIps: st.host_lan_ips ?? prev.hostLanIps,
                 hostPreferVirtualDisplay: st.host_prefer_virtual_display,
                 controllerName: st.controller_name,
                 controllerVirtualIp: st.controller_virtual_ip,
@@ -142,6 +152,7 @@ export function TempPairingView({
         status: resp.status,
         hostName: localAlias.trim() || defaultHostname,
         hostVirtualIp: null,
+        hostLanIps: [],
         hostPreferVirtualDisplay: preferVirtualDisplay,
         controllerName: null,
         controllerVirtualIp: null,
@@ -179,6 +190,7 @@ export function TempPairingView({
         status: resp.status,
         hostName: resp.host.host_name,
         hostVirtualIp: resp.host.host_virtual_ip,
+        hostLanIps: resp.host.host_lan_ips ?? [],
         hostPreferVirtualDisplay: resp.host.prefer_virtual_display,
         controllerName: localAlias.trim() || defaultHostname,
         controllerVirtualIp: null,
@@ -190,8 +202,9 @@ export function TempPairingView({
     }
   }
 
-  async function handleLaunchStream() {
-    if (!session || !session.hostVirtualIp) return;
+  async function handleLaunchStream(viewOnly = false) {
+    if (!session) return;
+    if (!session.hostVirtualIp && session.hostLanIps.length === 0) return;
     if (activeControlledBy) {
       setError(t("controlledLockBanner", { name: activeControlledBy }));
       return;
@@ -201,6 +214,8 @@ export function TempPairingView({
     try {
       const res = await api.startRemoteControl({
         targetIp: session.hostVirtualIp,
+        lanIps: session.hostLanIps,
+        expectedPairingCode: session.code,
         targetName: session.hostName,
         meshSecret: session.meshNetworkSecret,
         qualityMode,
@@ -218,6 +233,8 @@ export function TempPairingView({
         qualityMode,
         measuredMbps: res.measured_mbps,
         measuredRttMs: res.measured_rtt_ms,
+        route: res.route,
+        viewOnly,
       });
       setNotice(
         t("streamStarted", {
@@ -316,19 +333,28 @@ export function TempPairingView({
             <span className="muted small">
               {session.status === "waiting"
                 ? t("waitingHint")
-                : session.hostVirtualIp
-                  ? t("hostVirtualIp", { ip: session.hostVirtualIp })
-                  : t("waitingHostVirtualIp")}
+                : session.hostLanIps.length > 0
+                  ? t("hostLanReady", { ip: session.hostLanIps[0] })
+                  : session.hostVirtualIp
+                    ? t("hostVirtualIp", { ip: session.hostVirtualIp })
+                    : t("waitingHostVirtualIp")}
             </span>
           </div>
 
           {session.role === "controller" && session.status === "paired" && (
             <div className="pairing-stream-bar">
+              {session.hostLanIps.length > 0 && (
+                <span className="route-chip lan">
+                  <Zap size={11} />
+                  {t("lanDirectBadge")}
+                </span>
+              )}
               <select
                 value={qualityMode}
                 onChange={(e) => setQualityMode(e.target.value as QualityMode)}
               >
                 <option value="auto">{t("qualityAuto")}</option>
+                <option value="lan">{t("qualityLan")}</option>
                 <option value="ultra">{t("qualityUltra")}</option>
                 <option value="high">{t("qualityHigh")}</option>
                 <option value="balanced">{t("qualityBalanced")}</option>
@@ -337,17 +363,35 @@ export function TempPairingView({
               <button
                 type="button"
                 className="btn-primary"
-                disabled={!session.hostVirtualIp || startingStream || Boolean(activeControlledBy)}
-                onClick={() => void handleLaunchStream()}
+                disabled={
+                  (!session.hostVirtualIp && session.hostLanIps.length === 0) ||
+                  startingStream ||
+                  Boolean(activeControlledBy)
+                }
+                onClick={() => void handleLaunchStream(false)}
               >
                 <Play size={14} />
                 {activeControlledBy
                   ? t("cannotControlWhileControlled")
                   : startingStream
                     ? t("launchingStream")
-                    : session.hostVirtualIp
+                    : session.hostVirtualIp || session.hostLanIps.length > 0
                       ? t("launchStream")
                       : t("waitingTargetIp")}
+              </button>
+              <button
+                type="button"
+                className="btn-secondary btn-view-only"
+                title={t("viewOnlyTitle")}
+                disabled={
+                  (!session.hostVirtualIp && session.hostLanIps.length === 0) ||
+                  startingStream ||
+                  Boolean(activeControlledBy)
+                }
+                onClick={() => void handleLaunchStream(true)}
+              >
+                <Eye size={14} />
+                {t("viewOnlyBtn")}
               </button>
             </div>
           )}
@@ -474,6 +518,18 @@ export function TempPairingView({
             </form>
           )}
         </div>
+      )}
+
+      {isGuest && (!session || session.status === "destroyed") && (
+        <NearbyLanPanel
+          lanPeers={lanPeers}
+          qualityMode={qualityMode}
+          activeControlledBy={activeControlledBy}
+          controllerName={localAlias.trim() || defaultHostname}
+          onRefresh={onRefresh ?? (async () => {})}
+          onError={setError}
+          onNotice={setNotice}
+        />
       )}
     </div>
   );

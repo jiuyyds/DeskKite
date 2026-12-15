@@ -1,13 +1,14 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import {
   Activity,
+  Eye,
   Laptop,
   Monitor,
   Play,
   RefreshCw,
-  ShieldAlert,
   Trash2,
   Wifi,
+  Zap,
 } from "lucide-react";
 import { useI18n, type MessageKey } from "../i18n";
 import { api } from "../tauriApi";
@@ -18,6 +19,7 @@ import type {
   QualityMode,
   RuntimeStatus,
 } from "../types";
+import { NearbyLanPanel } from "./NearbyLanPanel";
 
 interface DashboardViewProps {
   status: DaemonStatus;
@@ -56,7 +58,10 @@ export function DashboardView({
 }: DashboardViewProps) {
   const { t } = useI18n();
   const [refreshing, setRefreshing] = useState(false);
-  const [connectingId, setConnectingId] = useState<string | null>(null);
+  const [connectingState, setConnectingState] = useState<{
+    id: string;
+    viewOnly: boolean;
+  } | null>(null);
   const [qualityMode, setQualityMode] = useState<QualityMode>("auto");
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -109,8 +114,23 @@ export function DashboardView({
       .filter((p) => Boolean(p.hostname))
       .map((p) => [p.hostname.toLowerCase(), p]),
   );
+  const lanPeerById = new Map((status.lan_peers ?? []).map((p) => [p.device_id, p]));
 
-  async function handleConnect(dev: DeviceRecord) {
+  function resolveDeviceLanIps(dev: DeviceRecord): string[] {
+    const out: string[] = [];
+    const lanPeer = lanPeerById.get(dev.id);
+    if (lanPeer?.lan_ip) {
+      out.push(lanPeer.lan_ip);
+    }
+    for (const ip of dev.lan_ips ?? []) {
+      if (ip && !out.includes(ip)) {
+        out.push(ip);
+      }
+    }
+    return out;
+  }
+
+  async function handleConnect(dev: DeviceRecord, viewOnly = false) {
     setError(null);
     setNotice(null);
     if (status.active_controlled_by) {
@@ -121,16 +141,19 @@ export function DashboardView({
       (dev.virtual_ip ? peerByIp.get(dev.virtual_ip) : undefined) ??
       peerByHostname.get(dev.hostname.toLowerCase()) ??
       peerByHostname.get(dev.device_name.toLowerCase());
-    const targetIp = dev.virtual_ip || peerMatch?.ipv4;
-    if (!targetIp) {
+    const targetIp = dev.virtual_ip || peerMatch?.ipv4 || null;
+    const lanIps = resolveDeviceLanIps(dev);
+    if (!targetIp && lanIps.length === 0) {
       setError(t("errNoVirtualIp"));
       return;
     }
 
-    setConnectingId(dev.id);
+    setConnectingState({ id: dev.id, viewOnly });
     try {
       const res = await api.startRemoteControl({
         targetIp,
+        lanIps,
+        expectedDeviceId: dev.id,
         targetName: dev.device_name,
         meshSecret: null,
         qualityMode,
@@ -148,6 +171,8 @@ export function DashboardView({
         qualityMode,
         measuredMbps: res.measured_mbps,
         measuredRttMs: res.measured_rtt_ms,
+        route: res.route,
+        viewOnly,
       });
       setNotice(
         t("streamStarted", {
@@ -161,7 +186,7 @@ export function DashboardView({
     } catch (err) {
       setError(String(err));
     } finally {
-      setConnectingId(null);
+      setConnectingState(null);
     }
   }
 
@@ -268,6 +293,7 @@ export function DashboardView({
             onChange={(e) => setQualityMode(e.target.value as QualityMode)}
           >
             <option value="auto">{t("qualityAuto")}</option>
+            <option value="lan">{t("qualityLan")}</option>
             <option value="ultra">{t("qualityUltra")}</option>
             <option value="high">{t("qualityHigh")}</option>
             <option value="balanced">{t("qualityBalanced")}</option>
@@ -290,7 +316,9 @@ export function DashboardView({
             const peer =
               (dev.virtual_ip ? peerByIp.get(dev.virtual_ip) : undefined) ??
               peerByHostname.get(dev.hostname.toLowerCase());
-            const online = isSelf || Boolean(peer) || seen.isOnline;
+            const lanPeer = lanPeerById.get(dev.id);
+            const lanIps = resolveDeviceLanIps(dev);
+            const online = isSelf || Boolean(peer) || Boolean(lanPeer) || seen.isOnline;
 
             return (
               <div
@@ -347,7 +375,17 @@ export function DashboardView({
                     <i className="dot" />
                     {isSelf ? t("selfOnline") : seen.label}
                   </span>
-                  {peer ? (
+                  {!isSelf && lanPeer ? (
+                    <span className="route-chip lan" title={lanPeer.lan_ip}>
+                      <Zap size={11} />
+                      {t("lanDirectBadge")}
+                    </span>
+                  ) : !isSelf && lanIps.length > 0 ? (
+                    <span className="route-chip lan" title={lanIps.join(", ")}>
+                      <Zap size={11} />
+                      {t("lanCandidateBadge")}
+                    </span>
+                  ) : peer ? (
                     <span className="route-chip">
                       <Activity size={12} />
                       {peer.route_label}
@@ -366,17 +404,17 @@ export function DashboardView({
                       isSelf ||
                       !online ||
                       !dev.allow_remote ||
-                      connectingId === dev.id ||
+                      connectingState?.id === dev.id ||
                       isBeingControlled
                     }
-                    onClick={() => void handleConnect(dev)}
+                    onClick={() => void handleConnect(dev, false)}
                   >
                     <Play size={14} />
                     {isSelf
                       ? t("currentDevice")
                       : isBeingControlled
                         ? t("cannotControlWhileControlled")
-                        : connectingId === dev.id
+                        : connectingState?.id === dev.id && !connectingState.viewOnly
                           ? t("connectingStream")
                           : !dev.allow_remote
                             ? t("remoteDisabled")
@@ -384,6 +422,25 @@ export function DashboardView({
                               ? t("controlDesktop")
                               : t("offline")}
                   </button>
+                  {!isSelf && (
+                    <button
+                      type="button"
+                      className="btn-secondary btn-view-only"
+                      title={t("viewOnlyTitle")}
+                      disabled={
+                        !online ||
+                        !dev.allow_remote ||
+                        connectingState?.id === dev.id ||
+                        isBeingControlled
+                      }
+                      onClick={() => void handleConnect(dev, true)}
+                    >
+                      <Eye size={14} />
+                      {connectingState?.id === dev.id && connectingState.viewOnly
+                        ? t("connectingStream")
+                        : t("viewOnlyBtn")}
+                    </button>
+                  )}
                   {!isSelf && (
                     <button
                       type="button"
@@ -401,26 +458,14 @@ export function DashboardView({
         </div>
       )}
 
-      <div className="preview-strip">
-        <span className="muted small">
-          <ShieldAlert size={14} />
-          {t("debugWindows")}
-        </span>
-        <button
-          type="button"
-          className="btn-small"
-          onClick={() => void api.openControlToolbar(t("defaultTarget"))}
-        >
-          {t("openToolbar")}
-        </button>
-        <button
-          type="button"
-          className="btn-small"
-          onClick={() => void api.openControlledNotice(t("otherDevice"))}
-        >
-          {t("openNotice")}
-        </button>
-      </div>
+      <NearbyLanPanel
+        lanPeers={status.lan_peers ?? []}
+        qualityMode={qualityMode}
+        activeControlledBy={status.active_controlled_by}
+        onRefresh={onRefresh}
+        onError={setError}
+        onNotice={setNotice}
+      />
     </div>
   );
 }

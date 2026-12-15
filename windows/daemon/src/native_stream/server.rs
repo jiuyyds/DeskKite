@@ -429,6 +429,7 @@ async fn handle_stream_client(
     }
 
     let options = StreamOptions::from_query(&query_map);
+    let view_only = options.view_only;
 
     // Replace any previous active stream cleanly
     cancel_current_session(&active_session);
@@ -530,7 +531,9 @@ async fn handle_stream_client(
             incoming = ws_source.next() => {
                 match incoming {
                     Some(Ok(Message::Binary(data))) => {
-                        handle_input_packet(&data, capture_rect.load());
+                        if !view_only {
+                            handle_input_packet(&data, capture_rect.load());
+                        }
                     }
                     Some(Ok(Message::Text(txt))) => {
                         if let Ok(cmd) = serde_json::from_str::<ControlCommand>(&txt) {
@@ -544,6 +547,9 @@ async fn handle_stream_client(
                                     }
                                 }
                                 ControlCommand::SetPrivacyScreen { enabled } => {
+                                    if view_only {
+                                        continue;
+                                    }
                                     if enabled {
                                         if privacy_curtain.is_none() {
                                             match PrivacyCurtainHandle::start(

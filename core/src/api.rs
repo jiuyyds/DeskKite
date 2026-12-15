@@ -73,6 +73,8 @@ pub struct DeviceRecord {
     pub os: String,
     pub device_pubkey: Option<String>,
     pub virtual_ip: Option<String>,
+    #[serde(default)]
+    pub lan_ips: Vec<String>,
     pub allow_remote: bool,
     pub prefer_virtual_display: bool,
     pub last_seen_at: i64,
@@ -90,6 +92,8 @@ pub struct RegisterDeviceRequest {
     pub device_pubkey: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub virtual_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_ips: Vec<String>,
     pub allow_remote: bool,
     pub prefer_virtual_display: bool,
 }
@@ -106,6 +110,8 @@ pub struct PatchDeviceRequest {
     pub virtual_ip: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_pubkey: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_ips: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -150,6 +156,8 @@ pub struct OtpSendResponse {
 pub struct TempPairingHostInfo {
     pub host_name: String,
     pub host_virtual_ip: Option<String>,
+    #[serde(default)]
+    pub host_lan_ips: Vec<String>,
     pub prefer_virtual_display: bool,
 }
 
@@ -185,6 +193,8 @@ pub struct TempPairingStatusResponse {
     pub status: String,
     pub host_name: String,
     pub host_virtual_ip: Option<String>,
+    #[serde(default)]
+    pub host_lan_ips: Vec<String>,
     pub host_prefer_virtual_display: bool,
     pub controller_name: Option<String>,
     pub controller_virtual_ip: Option<String>,
@@ -464,6 +474,25 @@ impl ApiClient {
         device_id: &str,
         virtual_ip: Option<&str>,
     ) -> Result<HeartbeatResponse, ApiError> {
+        self.heartbeat_with_lan(access_token, device_id, virtual_ip, &[])
+            .await
+    }
+
+    pub async fn heartbeat_with_lan(
+        &self,
+        access_token: &str,
+        device_id: &str,
+        virtual_ip: Option<&str>,
+        lan_ips: &[String],
+    ) -> Result<HeartbeatResponse, ApiError> {
+        let mut body = serde_json::json!({
+            "virtual_ip": virtual_ip,
+            "os": PLATFORM,
+            "arch": ARCH,
+        });
+        if !lan_ips.is_empty() {
+            body["lan_ips"] = serde_json::json!(lan_ips);
+        }
         let res = self
             .http
             .post(format!(
@@ -471,7 +500,7 @@ impl ApiClient {
                 self.base_url, device_id
             ))
             .bearer_auth(access_token)
-            .json(&serde_json::json!({ "virtual_ip": virtual_ip, "os": PLATFORM, "arch": ARCH }))
+            .json(&body)
             .send()
             .await?;
         let mut response: HeartbeatResponse = Self::parse_json(res).await?;
@@ -500,13 +529,27 @@ impl ApiClient {
         host_name: &str,
         prefer_virtual_display: bool,
     ) -> Result<TempPairingCreateResponse, ApiError> {
+        self.create_temp_pairing_with_lan(host_name, prefer_virtual_display, &[])
+            .await
+    }
+
+    pub async fn create_temp_pairing_with_lan(
+        &self,
+        host_name: &str,
+        prefer_virtual_display: bool,
+        lan_ips: &[String],
+    ) -> Result<TempPairingCreateResponse, ApiError> {
+        let mut body = serde_json::json!({
+            "host_name": host_name,
+            "prefer_virtual_display": prefer_virtual_display,
+        });
+        if !lan_ips.is_empty() {
+            body["lan_ips"] = serde_json::json!(lan_ips);
+        }
         let res = self
             .http
             .post(format!("{}/api/pairing/create", self.base_url))
-            .json(&serde_json::json!({
-                "host_name": host_name,
-                "prefer_virtual_display": prefer_virtual_display,
-            }))
+            .json(&body)
             .send()
             .await?;
         Self::parse_json(res).await
@@ -535,14 +578,29 @@ impl ApiClient {
         session_token: &str,
         virtual_ip: Option<&str>,
     ) -> Result<TempPairingStatusResponse, ApiError> {
+        self.get_temp_pairing_status_with_lan(code, session_token, virtual_ip, &[])
+            .await
+    }
+
+    pub async fn get_temp_pairing_status_with_lan(
+        &self,
+        code: &str,
+        session_token: &str,
+        virtual_ip: Option<&str>,
+        lan_ips: &[String],
+    ) -> Result<TempPairingStatusResponse, ApiError> {
+        let mut body = serde_json::json!({
+            "code": code,
+            "session_token": session_token,
+            "virtual_ip": virtual_ip,
+        });
+        if !lan_ips.is_empty() {
+            body["lan_ips"] = serde_json::json!(lan_ips);
+        }
         let res = self
             .http
             .post(format!("{}/api/pairing/status", self.base_url))
-            .json(&serde_json::json!({
-                "code": code,
-                "session_token": session_token,
-                "virtual_ip": virtual_ip,
-            }))
+            .json(&body)
             .send()
             .await?;
         Self::parse_json(res).await

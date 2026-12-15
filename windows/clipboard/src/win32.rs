@@ -458,7 +458,7 @@ impl Drop for ClipboardWatcherHandle {
 }
 
 static REGISTER_CLASS_ONCE: Once = Once::new();
-const LISTENER_CLASS_NAME: &str = "DeskKiteClipboardListenerV1";
+const LISTENER_CLASS_NAME: &str = "SteedDeskClipboardListenerV1";
 
 /// Spawns a zero-polling event-driven Win32 clipboard listener using `AddClipboardFormatListener`.
 /// Emits raw clipboard sequence numbers on `seq_tx` whenever an external app changes the clipboard.
@@ -469,7 +469,7 @@ pub fn spawn_clipboard_watcher(
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<usize, String>>(1);
 
     let thread = std::thread::Builder::new()
-        .name("deskkite-clip-watch".to_string())
+        .name("steeddesk-clip-watch".to_string())
         .spawn(move || {
             let class_wide = to_wide_null(LISTENER_CLASS_NAME);
             let hinstance = unsafe { GetModuleHandleW(null()) };
@@ -603,11 +603,11 @@ mod tests {
     #[test]
     #[ignore]
     fn live_win32_clipboard_roundtrip() {
-        let staging = std::env::temp_dir().join(format!("deskkite_live_staging_{}", std::process::id()));
-        let sample_dir = std::env::temp_dir().join(format!("deskkite_live_sample_{}", std::process::id()));
+        let staging = std::env::temp_dir().join(format!("steeddesk_live_staging_{}", std::process::id()));
+        let sample_dir = std::env::temp_dir().join(format!("steeddesk_live_sample_{}", std::process::id()));
         std::fs::create_dir_all(&staging).unwrap();
         std::fs::create_dir_all(&sample_dir).unwrap();
-        let sample_file = sample_dir.join("hello_deskkite.txt");
+        let sample_file = sample_dir.join("hello_steeddesk.txt");
         std::fs::write(&sample_file, "live clipboard file test").unwrap();
 
         let suppress = Arc::new(EchoSuppressor::new());
@@ -615,7 +615,7 @@ mod tests {
             .expect("spawn AddClipboardFormatListener watcher");
 
         // 1. Text roundtrip + watcher trigger
-        let seq1 = write_text_to_clipboard("DeskKite 剪贴板实测 🚀").expect("write text");
+        let seq1 = write_text_to_clipboard("SteedDesk 剪贴板实测 🚀").expect("write text");
         let got_seq = std::time::Instant::now();
         let mut notified = false;
         while got_seq.elapsed() < Duration::from_secs(2) {
@@ -630,7 +630,7 @@ mod tests {
         assert!(notified, "WM_CLIPBOARDUPDATE should fire on write");
         match read_clipboard_snapshot(&staging).expect("read text") {
             Some(LocalClipboardItem::Text { text, .. }) => {
-                assert_eq!(text, "DeskKite 剪贴板实测 🚀");
+                assert_eq!(text, "SteedDesk 剪贴板实测 🚀");
             }
             other => panic!("expected Text, got {other:?}"),
         }

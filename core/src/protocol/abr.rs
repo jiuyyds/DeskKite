@@ -6,9 +6,13 @@ pub fn clamp_bitrate(kbps: u32) -> u32 {
 
 pub fn bitrate_ceiling(kbps: u32, auto_abr: bool) -> u32 {
     if auto_abr {
-        kbps.max(16_000)
+        if kbps >= 25_000 {
+            50_000
+        } else {
+            kbps.max(16_000)
+        }
     } else {
-        kbps
+        clamp_bitrate(kbps)
     }
 }
 
@@ -204,5 +208,12 @@ mod tests {
         }
         let step = abr.step(0, 8, 0, 4, 0, 16, 2560, 2560, false);
         assert_eq!(step.next_bitrate_kbps, Some(1300));
+    }
+
+    #[test]
+    fn lan_tier_unlocks_50mbps_ceiling_under_auto_abr() {
+        assert_eq!(bitrate_ceiling(35_000, true), 50_000);
+        assert_eq!(bitrate_ceiling(16_000, true), 16_000);
+        assert_eq!(bitrate_ceiling(35_000, false), 35_000);
     }
 }

@@ -1,19 +1,19 @@
 <div align="center">
 
-<img src="../../../windows/app/src-tauri/icons/icon.png" width="96" height="96" alt="DeskKite" />
+<img src="../../../windows/app/src-tauri/icons/icon.png" width="96" height="96" alt="SteedDesk" />
 
-<h1>DeskKite</h1>
+<h1>SteedDesk</h1>
 
 <p><strong>오픈소스 · 광고 없음 · PIN 입력 불필요 · 네이티브 초고화질 저지연 양방향 원격 데스크톱</strong></p>
 
-[![Latest Release](https://img.shields.io/github/v/release/jiuyyds/DeskKite?include_prereleases&style=flat-square&color=2563eb&label=Release)](https://github.com/jiuyyds/DeskKite/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/jiuyyds/SteedDesk?include_prereleases&style=flat-square&color=2563eb&label=Release)](https://github.com/jiuyyds/SteedDesk/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-orange?style=flat-square)](../../../LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/jiuyyds/DeskKite/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/jiuyyds/SteedDesk/releases/latest)
 [![Engine](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%20v2-DEA584?style=flat-square&logo=rust)](../../../Cargo.toml)
 [![Streaming](https://img.shields.io/badge/Stream-DXGI%20%2B%20H.264%20MFT%20%2B%20WebCodecs-10B981?style=flat-square)](../../../windows/daemon/src/native_stream/mod.rs)
 [![Mesh](https://img.shields.io/badge/Mesh-EasyTier%20P2P-6366F1?style=flat-square)](../../../windows/daemon/src/easytier.rs)
 [![Languages](https://img.shields.io/badge/i18n-8%20Languages-EC4899?style=flat-square)](./README.en.md)
-[![Downloads](https://img.shields.io/github/downloads/jiuyyds/DeskKite/total?style=flat-square&color=16a34a&label=Downloads)](https://github.com/jiuyyds/DeskKite/releases)
+[![Downloads](https://img.shields.io/github/downloads/jiuyyds/SteedDesk/total?style=flat-square&color=16a34a&label=Downloads)](https://github.com/jiuyyds/SteedDesk/releases)
 
 <p>
   <a href="../../../README.md">简体中文</a> ·
@@ -41,7 +41,7 @@
 
 ---
 
-**DeskKite**는 개발자, 원격 근무 및 가족·지인 원격 지원을 위해 설계된 오픈소스 원격 데스크톱 클라이언트입니다. 약 `30.7 MB`의 단일 Windows 설치 파일 하나에 **제어측(Controller)과 피제어측(Host) 양방향 기능**이 모두 포함되어 있습니다. 순수 Rust 기반 네이티브 H.264 스트리밍 엔진, WebCodecs 하드웨어 디코더, EasyTier P2P 암호화 가상 네트워크, Windows 시스템 서비스 상주 기능을 내장하여 **외부 스트리밍 앱 설치, 포트 포워딩, 4자리 PIN 입력 없이** 잠금 화면과 UAC 권한 상승 창까지 매끄럽게 원격 제어할 수 있습니다.
+**SteedDesk**는 개발자, 원격 근무 및 가족·지인 원격 지원을 위해 설계된 오픈소스 원격 데스크톱 클라이언트입니다. 약 `30.7 MB`의 단일 Windows 설치 파일 하나에 **제어측(Controller)과 피제어측(Host) 양방향 기능**이 모두 포함되어 있습니다. 순수 Rust 기반 네이티브 H.264 스트리밍 엔진, WebCodecs 하드웨어 디코더, EasyTier P2P 암호화 가상 네트워크, Windows 시스템 서비스 상주 기능을 내장하여 **외부 스트리밍 앱 설치, 포트 포워딩, 4자리 PIN 입력 없이** 잠금 화면과 UAC 권한 상승 창까지 매끄럽게 원격 제어할 수 있습니다.
 
 ---
 
@@ -78,7 +78,7 @@
 <a id="comparison"></a>
 ## 📊 비교
 
-| 항목 | **DeskKite** | 상용 원격 도구 (무료 버전) | 수동 Sunshine + Moonlight |
+| 항목 | **SteedDesk** | 상용 원격 도구 (무료 버전) | 수동 Sunshine + Moonlight |
 | :--- | :---: | :---: | :---: |
 | **오픈소스 / 광고·속도 제한 없음** | ✅ GPL-3.0 | ❌ 속도·화질 제한 및 광고 | ✅ 오픈소스 (다수 구성 요소) |
 | **제로 설정 간편성** | ✅ 단일 설치 파일, PIN/IP 불필요 | ✅ 간편함 | ❌ VPN·인증서·PIN 수동 설정 |
@@ -133,7 +133,7 @@ flowchart TB
 - **GPU (권장)**: Media Foundation H.264 하드웨어 인코더를 지원하는 NVIDIA / Intel / AMD GPU (미지원 시 소프트웨어 인코더로 자동 폴백)
 
 ### 최신 릴리스 (`v0.1.0`)
-1. [GitHub Releases](https://github.com/jiuyyds/DeskKite/releases/latest)에서 설치 파일을 다운로드하세요 (직접 다운로드: [FreeDesk_0.1.0_x64-setup.exe](https://github.com/jiuyyds/DeskKite/releases/latest/download/FreeDesk_0.1.0_x64-setup.exe)).
+1. [GitHub Releases](https://github.com/jiuyyds/SteedDesk/releases/latest)에서 설치 파일을 다운로드하세요 (직접 다운로드: [FreeDesk_0.1.0_x64-setup.exe](https://github.com/jiuyyds/SteedDesk/releases/latest/download/FreeDesk_0.1.0_x64-setup.exe)).
 2. 설치 마법사를 실행해 언어를 선택(8개 언어 지원)하고 UAC 창에서 **예**를 클릭하면 `FreeDeskService`까지 자동으로 등록·실행됩니다.
 
 | 파일명 | 버전 | 크기 | SHA-256 |
@@ -146,7 +146,7 @@ flowchart TB
 ## 🚀 빠른 시작
 
 ### 방법 1: 동일 계정 무인 자동 연결
-1. 두 대의 Windows PC에 **DeskKite**를 설치하고 실행합니다.
+1. 두 대의 Windows PC에 **SteedDesk**를 설치하고 실행합니다.
 2. 같은 이메일(**이메일 인증번호** 또는 **비밀번호**)로 로그인하고 각 기기 이름을 확인합니다.
 3. **내 기기** 목록에서 대상 PC가 녹색 온라인 상태가 되면 **데스크톱 제어**를 클릭합니다.
 4. 대역폭 측정 후 1~2초 내에 네이티브 해상도 원격 화면이 열립니다.
@@ -165,8 +165,8 @@ flowchart TB
 **사전 요구 사항**: Rust 1.80+, Node.js 20+, Windows 10/11 SDK 및 MSVC 빌드 도구.
 
 ```powershell
-git clone https://github.com/jiuyyds/DeskKite.git
-Set-Location DeskKite
+git clone https://github.com/jiuyyds/SteedDesk.git
+Set-Location SteedDesk
 
 npm --prefix windows/app ci
 

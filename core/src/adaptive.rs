@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QualityTierId {
+    Lan,
     Ultra,
     High,
     Balanced,
@@ -53,6 +54,19 @@ impl QualityTierSpec {
         }
     }
 }
+
+pub const LAN_ULTRA_TIER: QualityTierSpec = QualityTierSpec {
+    id: QualityTierId::Lan,
+    label: "局域网超清 (原生60fps · 35M)",
+    width: 0,
+    height: 0,
+    fps: 60,
+    bitrate_kbps: 35_000,
+    require_p2p: true,
+    min_throughput_mbps: 35.0,
+    max_rtt_ms: 20.0,
+    max_packet_loss_pct: 0.5,
+};
 
 pub const QUALITY_TIERS: [QualityTierSpec; 4] = [
     QualityTierSpec {

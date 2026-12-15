@@ -797,7 +797,7 @@ mod tests {
 
     #[tokio::test]
     async fn streams_nested_multi_file_batch_byte_exact_and_measures_speed() {
-        let base = std::env::temp_dir().join(format!("deskkite_clip_e2e_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("steeddesk_clip_e2e_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let src_dir = base.join("src_folder");
         let incoming_root = base.join("incoming");

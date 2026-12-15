@@ -1,19 +1,19 @@
 <div align="center">
 
-<img src="../../../windows/app/src-tauri/icons/icon.png" width="96" height="96" alt="DeskKite" />
+<img src="../../../windows/app/src-tauri/icons/icon.png" width="96" height="96" alt="SteedDesk" />
 
-<h1>DeskKite</h1>
+<h1>SteedDesk</h1>
 
 <p><strong>Open-source · Sans publicité · Sans code PIN · Bureau à distance bidirectionnel Ultra-HD natif à faible latence</strong></p>
 
-[![Latest Release](https://img.shields.io/github/v/release/jiuyyds/DeskKite?include_prereleases&style=flat-square&color=2563eb&label=Release)](https://github.com/jiuyyds/DeskKite/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/jiuyyds/SteedDesk?include_prereleases&style=flat-square&color=2563eb&label=Release)](https://github.com/jiuyyds/SteedDesk/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-orange?style=flat-square)](../../../LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/jiuyyds/DeskKite/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/jiuyyds/SteedDesk/releases/latest)
 [![Engine](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%20v2-DEA584?style=flat-square&logo=rust)](../../../Cargo.toml)
 [![Streaming](https://img.shields.io/badge/Stream-DXGI%20%2B%20H.264%20MFT%20%2B%20WebCodecs-10B981?style=flat-square)](../../../windows/daemon/src/native_stream/mod.rs)
 [![Mesh](https://img.shields.io/badge/Mesh-EasyTier%20P2P-6366F1?style=flat-square)](../../../windows/daemon/src/easytier.rs)
 [![Languages](https://img.shields.io/badge/i18n-8%20Languages-EC4899?style=flat-square)](./README.en.md)
-[![Downloads](https://img.shields.io/github/downloads/jiuyyds/DeskKite/total?style=flat-square&color=16a34a&label=Downloads)](https://github.com/jiuyyds/DeskKite/releases)
+[![Downloads](https://img.shields.io/github/downloads/jiuyyds/SteedDesk/total?style=flat-square&color=16a34a&label=Downloads)](https://github.com/jiuyyds/SteedDesk/releases)
 
 <p>
   <a href="../../../README.md">简体中文</a> ·
@@ -41,7 +41,7 @@
 
 ---
 
-**DeskKite** est un client de bureau à distance open-source, sans publicité et bidirectionnel, pensé pour les développeurs, le télétravail et l'assistance à distance pour vos proches. Un unique installateur Windows d'environ `30,7 Mo` réunit les rôles **Contrôleur et Hôte** : moteur de streaming H.264 natif en Rust pur, décodeur matériel `WebCodecs`, réseau maillé chiffré P2P `EasyTier` et service système Windows `LocalSystem` — **sans logiciel tiers, sans redirection de ports et sans code PIN à 4 chiffres**, y compris sur l'écran de verrouillage et les invites UAC.
+**SteedDesk** est un client de bureau à distance open-source, sans publicité et bidirectionnel, pensé pour les développeurs, le télétravail et l'assistance à distance pour vos proches. Un unique installateur Windows d'environ `30,7 Mo` réunit les rôles **Contrôleur et Hôte** : moteur de streaming H.264 natif en Rust pur, décodeur matériel `WebCodecs`, réseau maillé chiffré P2P `EasyTier` et service système Windows `LocalSystem` — **sans logiciel tiers, sans redirection de ports et sans code PIN à 4 chiffres**, y compris sur l'écran de verrouillage et les invites UAC.
 
 ---
 
@@ -78,7 +78,7 @@
 <a id="comparison"></a>
 ## 📊 Comparatif
 
-| Critère | **DeskKite** | Outils commerciaux (Gratuits) | Sunshine + Moonlight manuel |
+| Critère | **SteedDesk** | Outils commerciaux (Gratuits) | Sunshine + Moonlight manuel |
 | :--- | :---: | :---: | :---: |
 | **Open Source / Sans publicité** | ✅ GPL-3.0 | ❌ Limites de débit, qualité ou pubs | ✅ Open source (multi-composants) |
 | **Zéro configuration** | ✅ Installateur unique, sans PIN ni IP | ✅ Simple | ❌ VPN, certificats et PIN manuels |
@@ -133,7 +133,7 @@ flowchart TB
 - **GPU (Recommandé)** : GPU NVIDIA / Intel / AMD avec encodeur matériel Media Foundation H.264 (repli logiciel automatique si absent)
 
 ### Dernière version (`v0.1.0`)
-1. Téléchargez l'installateur depuis [GitHub Releases](https://github.com/jiuyyds/DeskKite/releases/latest) (lien direct : [FreeDesk_0.1.0_x64-setup.exe](https://github.com/jiuyyds/DeskKite/releases/latest/download/FreeDesk_0.1.0_x64-setup.exe)).
+1. Téléchargez l'installateur depuis [GitHub Releases](https://github.com/jiuyyds/SteedDesk/releases/latest) (lien direct : [FreeDesk_0.1.0_x64-setup.exe](https://github.com/jiuyyds/SteedDesk/releases/latest/download/FreeDesk_0.1.0_x64-setup.exe)).
 2. Lancez l'installateur, choisissez votre langue (8 langues) et cliquez sur **Oui** à l'invite UAC pour installer l'application et démarrer `FreeDeskService`.
 
 | Fichier | Version | Taille | SHA-256 |
@@ -146,7 +146,7 @@ flowchart TB
 ## 🚀 Démarrage rapide
 
 ### Mode 1 : Accès sans surveillance avec le même compte
-1. Installez et lancez **DeskKite** sur les deux PC Windows.
+1. Installez et lancez **SteedDesk** sur les deux PC Windows.
 2. Connectez-vous avec la même adresse e-mail (**OTP** ou **mot de passe**) et nommez chaque appareil.
 3. Dès que l'appareil cible affiche le voyant vert dans **Mes appareils**, cliquez sur **Contrôler le bureau**.
 
@@ -163,8 +163,8 @@ flowchart TB
 **Prérequis** : Rust 1.80+, Node.js 20+, SDK Windows 10/11 et outils de compilation MSVC.
 
 ```powershell
-git clone https://github.com/jiuyyds/DeskKite.git
-Set-Location DeskKite
+git clone https://github.com/jiuyyds/SteedDesk.git
+Set-Location SteedDesk
 
 npm --prefix windows/app ci
 

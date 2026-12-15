@@ -58,6 +58,7 @@ export interface DeviceRow {
   os: string;
   device_pubkey: string | null;
   virtual_ip: string | null;
+  lan_ips: string | null;
   allow_remote: number;
   prefer_virtual_display: number;
   last_seen_at: number;
@@ -89,6 +90,7 @@ export interface TempPairingRow {
   controller_token_hash: string | null;
   host_name: string;
   host_virtual_ip: string | null;
+  host_lan_ips: string | null;
   host_prefer_virtual_display: number;
   controller_name: string | null;
   controller_virtual_ip: string | null;

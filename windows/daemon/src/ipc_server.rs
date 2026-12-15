@@ -4,12 +4,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use freedesk_core::api::{ApiClient, AuthSessionResponse, PatchDeviceRequest, RegisterDeviceRequest};
+use freedesk_core::lan::{LanConsentManager, LanPeer};
 use freedesk_core::mesh::derive_deterministic_ipv4;
 use freedesk_core::model::MeshPeerStatus;
 use freedesk_windows_ipc::{DaemonStatus, IpcRequest, IpcResponse, RuntimeStatus, NAMED_PIPE_PATH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, Notify, RwLock};
 use tracing::{error, info, warn};
 use windows_sys::Win32::Foundation::{LocalFree, HLOCAL};
 use windows_sys::Win32::Security::Authorization::{
@@ -23,6 +24,9 @@ use crate::credentials::{
 use crate::display::probe_active_displays;
 use crate::easytier::EasyTierManager;
 use crate::host_gateway::{disconnect_capture_agent, probe_capture_health};
+use crate::lan_discovery::now_epoch_ms;
+use crate::lan_network::collect_lan_ip_strings;
+use crate::native_stream::server::stream_port;
 use crate::power::set_keep_awake;
 use crate::runtime_paths::RuntimePaths;
 use crate::updater::UpdaterController;
@@ -42,6 +46,14 @@ pub struct DaemonState {
     pub session: Option<StoredSession>,
     pub access_token: Option<String>,
     pub virtual_ip: Option<String>,
+    pub local_machine_id: String,
+    pub lan_ips: Vec<String>,
+    pub lan_peers: Vec<LanPeer>,
+    pub lan_discoverable: bool,
+    pub active_pairing_code: Option<String>,
+    pub lan_consent: LanConsentManager,
+    pub last_ui_poll: Option<Instant>,
+    pub lan_scan_notify: Arc<Notify>,
     pub active_controlled_by: Option<String>,
     pub controlled_since: Option<Instant>,
     pub active_controlling: Option<String>,
@@ -51,7 +63,8 @@ pub struct DaemonState {
 }
 
 impl DaemonState {
-    pub fn to_status(&self) -> DaemonStatus {
+    pub fn to_status(&mut self) -> DaemonStatus {
+        let pending_lan_request = self.lan_consent.pending_request(now_epoch_ms());
         let (logged_in, user, device_id, allow_remote, keep_awake, prefer_virtual_display) =
             match &self.session {
                 Some(s) => (
@@ -74,13 +87,33 @@ impl DaemonState {
             user,
             device_id,
             virtual_ip: self.virtual_ip.clone(),
+            lan_ips: self.lan_ips.clone(),
             allow_remote,
             keep_awake,
             prefer_virtual_display,
+            lan_discoverable: self.lan_discoverable,
             active_controlled_by: self.active_controlled_by.clone(),
             active_controlling: self.active_controlling.clone(),
             mesh_peers: self.mesh_peers.clone(),
+            lan_peers: self.lan_peers.clone(),
+            pending_lan_request,
         }
+    }
+
+    pub fn effective_device_id(&self) -> String {
+        self.session
+            .as_ref()
+            .map(|s| s.device_id.clone())
+            .unwrap_or_else(|| self.local_machine_id.clone())
+    }
+
+    pub fn effective_device_name(&self) -> String {
+        self.session
+            .as_ref()
+            .map(|s| s.device_name.clone())
+            .unwrap_or_else(|| {
+                std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WINDOWS-PC".into())
+            })
     }
 }
 
@@ -147,16 +180,18 @@ pub async fn start_account_mesh_if_possible(ctx: &DaemonContext) {
 
     match start_res {
         Ok(()) => {
+            let lan_ips = collect_lan_ip_strings();
             {
                 let mut guard = ctx.state.write().await;
                 guard.active_mesh_secret = Some(mesh.network_secret);
                 guard.easytier_error = None;
+                guard.lan_ips = lan_ips.clone();
                 if assigned_ip.is_some() {
                     guard.virtual_ip = assigned_ip.clone();
                 }
             }
             if let (Some(t), Some(id), Some(ip)) = (token, dev_id, assigned_ip) {
-                let _ = api.heartbeat(&t, &id, Some(&ip)).await;
+                let _ = api.heartbeat_with_lan(&t, &id, Some(&ip), &lan_ips).await;
             }
         }
         Err(e) => {
@@ -256,6 +291,7 @@ async fn complete_auth_session(
     device_name: String,
     hostname: String,
 ) -> IpcResponse {
+    let lan_ips = collect_lan_ip_strings();
     if let Err(e) = api
         .register_device(
             &auth.access_token,
@@ -266,6 +302,7 @@ async fn complete_auth_session(
                 os: freedesk_core::api::PLATFORM.into(),
                 device_pubkey: None,
                 virtual_ip: None,
+                lan_ips: lan_ips.clone(),
                 allow_remote: true,
                 prefer_virtual_display: false,
             },
@@ -278,6 +315,7 @@ async fn complete_auth_session(
         };
     }
 
+    let lan_discoverable = ctx.state.read().await.lan_discoverable;
     let stored = StoredSession {
         email: auth.user.email.clone(),
         user_id: auth.user.id.clone(),
@@ -288,6 +326,7 @@ async fn complete_auth_session(
         allow_remote: true,
         keep_awake: true,
         prefer_virtual_display: false,
+        lan_discoverable,
     };
 
     if let Err(e) = save_session(&default_session_path(), &stored) {
@@ -299,6 +338,7 @@ async fn complete_auth_session(
         let mut guard = ctx.state.write().await;
         guard.access_token = Some(auth.access_token);
         guard.session = Some(stored);
+        guard.lan_ips = lan_ips;
         guard.to_status()
     };
 
@@ -310,7 +350,8 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
     match req {
         IpcRequest::Ping => IpcResponse::Pong,
         IpcRequest::GetStatus => {
-            let guard = ctx.state.read().await;
+            let mut guard = ctx.state.write().await;
+            guard.last_ui_poll = Some(Instant::now());
             IpcResponse::Status {
                 status: guard.to_status(),
             }
@@ -356,6 +397,7 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             peer_uris,
             hostname,
             ipv4,
+            pairing_code,
         } => {
             let host = hostname
                 .filter(|s| !s.trim().is_empty())
@@ -375,10 +417,14 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
                 let ip = easy.assigned_ipv4();
                 (res, ip)
             };
+            let normalized_pairing = pairing_code
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
             match res {
                 Ok(()) => {
                     let mut guard = ctx.state.write().await;
                     guard.active_mesh_secret = Some(network_secret);
+                    guard.active_pairing_code = normalized_pairing;
                     guard.easytier_error = None;
                     if assigned_ip.is_some() {
                         guard.virtual_ip = assigned_ip;
@@ -387,6 +433,11 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
                 }
                 Err(message) => {
                     let mut guard = ctx.state.write().await;
+                    // Keep active_pairing_code + secret in case controller/host uses LAN direct without EasyTier.
+                    if normalized_pairing.is_some() {
+                        guard.active_mesh_secret = Some(network_secret);
+                        guard.active_pairing_code = normalized_pairing;
+                    }
                     guard.easytier_error = Some(message.clone());
                     IpcResponse::Error {
                         code: "MESH_START_FAILED".to_string(),
@@ -405,6 +456,8 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
                 guard.virtual_ip = None;
                 guard.mesh_peers.clear();
                 guard.active_mesh_secret = None;
+                guard.active_pairing_code = None;
+                guard.lan_consent.revoke_active_grant();
             }
             // If logged in, restore account mesh automatically
             start_account_mesh_if_possible(ctx).await;
@@ -513,6 +566,8 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             guard.virtual_ip = None;
             guard.mesh_peers.clear();
             guard.active_mesh_secret = None;
+            guard.active_pairing_code = None;
+            guard.lan_consent.revoke_active_grant();
             guard.active_controlled_by = None;
             guard.controlled_since = None;
             guard.active_controlling = None;
@@ -661,11 +716,63 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
                 message: "Not logged in".to_string(),
             }
         }
+        IpcRequest::SetLanDiscoverable { enabled } => {
+            let scan_notify = {
+                let mut guard = ctx.state.write().await;
+                guard.lan_discoverable = enabled;
+                if let Some(ref mut s) = guard.session {
+                    s.lan_discoverable = enabled;
+                    let _ = save_session(&default_session_path(), s);
+                }
+                guard.lan_scan_notify.clone()
+            };
+            scan_notify.notify_one();
+            IpcResponse::Ok
+        }
+        IpcRequest::RefreshLanPeers => {
+            let scan_notify = { ctx.state.read().await.lan_scan_notify.clone() };
+            scan_notify.notify_one();
+            IpcResponse::Ok
+        }
+        IpcRequest::RespondLanRequest {
+            request_id,
+            approve,
+        } => {
+            let session_secret = if approve {
+                let combined = format!(
+                    "{}{}",
+                    uuid::Uuid::new_v4().simple(),
+                    uuid::Uuid::new_v4().simple()
+                );
+                Some(combined[..48].to_string())
+            } else {
+                None
+            };
+            let mut guard = ctx.state.write().await;
+            let host_name = guard.effective_device_name();
+            let device_id = guard.effective_device_id();
+            match guard.lan_consent.respond(
+                &request_id,
+                approve,
+                session_secret,
+                stream_port(),
+                host_name,
+                device_id,
+                now_epoch_ms(),
+            ) {
+                Ok(()) => IpcResponse::Ok,
+                Err(message) => IpcResponse::Error {
+                    code: "LAN_CONSENT_FAILED".to_string(),
+                    message,
+                },
+            }
+        }
         IpcRequest::DisconnectSession => {
             disconnect_capture_agent().await;
             let mut guard = ctx.state.write().await;
             guard.active_controlled_by = None;
             guard.controlled_since = None;
+            guard.lan_consent.revoke_active_grant();
             IpcResponse::Ok
         }
         IpcRequest::SetControllingTarget { target } => {

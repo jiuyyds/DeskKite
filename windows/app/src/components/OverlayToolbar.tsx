@@ -37,6 +37,7 @@ export function OverlayToolbar() {
         onChange={(e) => void handleQualityChange(e.target.value as QualityMode)}
       >
         <option value="auto">{t("qualityAuto")}</option>
+        <option value="lan">{t("qualityLan")}</option>
         <option value="ultra">{t("qualityUltra")}</option>
         <option value="high">{t("qualityHigh")}</option>
         <option value="balanced">{t("qualityBalanced")}</option>

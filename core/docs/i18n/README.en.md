@@ -1,16 +1,16 @@
 <div align="center">
 
-<img src="../../../windows/app/src-tauri/icons/icon.png" width="96" height="96" alt="DeskKite" />
+<img src="../../../windows/app/src-tauri/icons/icon.png" width="96" height="96" alt="SteedDesk" />
 
-<h1>DeskKite</h1>
+<h1>SteedDesk</h1>
 
 <p><strong>Open-source, zero-relay P2P, native HEVC / H.264 ultra-HD low-latency bidirectional remote desktop</strong></p>
 
 <p><em>Zero-relay P2P remote desktop in ~30 MB — Native Rust HEVC/H.264, WebGL2 CAS, no PIN, Lock-screen &amp; UAC ready.</em></p>
 
-[![Latest Release](https://img.shields.io/github/v/release/jiuyyds/DeskKite?include_prereleases&style=flat-square&color=2563eb&label=Release)](https://github.com/jiuyyds/DeskKite/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/jiuyyds/SteedDesk?include_prereleases&style=flat-square&color=2563eb&label=Release)](https://github.com/jiuyyds/SteedDesk/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-orange?style=flat-square)](../../../LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/jiuyyds/DeskKite/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?style=flat-square&logo=windows)](https://github.com/jiuyyds/SteedDesk/releases/latest)
 [![Engine](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%20v2-DEA584?style=flat-square&logo=rust)](../../../Cargo.toml)
 [![Streaming](https://img.shields.io/badge/Stream-DXGI%20%2B%20HEVC%2FH.264%20MFT%20%2B%20WebGL2%20CAS-10B981?style=flat-square)](../../../windows/daemon/src/native_stream/mod.rs)
 [![Mesh](https://img.shields.io/badge/Mesh-EasyTier%20P2P-6366F1?style=flat-square)](../../../windows/daemon/src/easytier.rs)
@@ -42,7 +42,7 @@
 
 ---
 
-**DeskKite** is an open-source, ad-free, bidirectional P2P remote desktop client built for developers, remote work, and effortless tech support. A single `~30.7 MB` installer bundles both **Controller and Host** capabilities:
+**SteedDesk** is an open-source, ad-free, bidirectional P2P remote desktop client built for developers, remote work, and effortless tech support. A single `~30.7 MB` installer bundles both **Controller and Host** capabilities:
 
 - **Zero Video Relay When Connected via P2P**: Built-in `EasyTier` decentralized virtual mesh performs automatic NAT hole-punching so desktop video frames and keyboard/mouse packets travel directly peer-to-peer. The cloud control plane only handles low-frequency auth & signaling (**zero media traffic touches the cloud**).
 - **Native GPU Codec Pipeline + Zero-Config Launch**: Pure Rust `DXGI Desktop Duplication` + `Media Foundation (HEVC / H.264 MFT)` hardware encoding paired with `WebCodecs` decoding and `WebGL2 CAS` sharpening — **no external Sunshine/Moonlight, no port forwarding, and no 4-digit PIN codes**, working seamlessly across Windows Lock Screens and UAC prompts.
@@ -61,7 +61,7 @@
    - Renders decoded frames with a custom **WebGL2 Contrast Adaptive Sharpening (CAS)** shader (`Auto / Strong / Off`) so text remains razor-sharp on high-DPI displays and during downscaling/upscaling.
 
 3. **📦 All-in-One ~30.7 MB Client — No External Streamers or PIN Codes**
-   - Unlike DIY Sunshine + Moonlight + virtual VPN stacks, DeskKite packages the daemon, capture agent, mesh engine, and hardware player into one lightweight installer.
+   - Unlike DIY Sunshine + Moonlight + virtual VPN stacks, SteedDesk packages the daemon, capture agent, mesh engine, and hardware player into one lightweight installer.
 
 4. **🛡️ System Service Persistence (Lock Screen & UAC Support)**
    - Registers a `LocalSystem` Windows service with a session-safe capture agent supervisor, surviving reboots and supporting Windows login screens and administrator UAC elevation dialogs.
@@ -111,7 +111,7 @@ Pre-connect bandwidth & RTT probing plus hysteresis scheduling (3 bad samples to
 <a id="comparison"></a>
 ## 📊 Comparison
 
-| Dimension | **DeskKite** | Commercial Free Tiers | DIY Sunshine + Moonlight |
+| Dimension | **SteedDesk** | Commercial Free Tiers | DIY Sunshine + Moonlight |
 | :--- | :---: | :---: | :---: |
 | **Open-Source & Ad-Free** | ✅ GPL-3.0 | ❌ Ads, speed & FPS caps | ✅ Open-source, multi-component |
 | **Zero-Relay P2P Mesh** | ✅ Built-in EasyTier NAT traversal | ⚠️ Often forced through throttled relays | ⚠️ Requires manual VPN / port forwarding |
@@ -190,14 +190,14 @@ flowchart TB
 
 - **OS**: Windows 10 (1903+) / Windows 11 (`x64`)
 - **Runtime**: Microsoft Edge WebView2 (pre-installed on Windows 11; guided setup on Windows 10 if missing)
-- **Download**: Grab the latest NSIS installer from [GitHub Releases](https://github.com/jiuyyds/DeskKite/releases/latest) and accept the UAC prompt to register the background service.
+- **Download**: Grab the latest NSIS installer from [GitHub Releases](https://github.com/jiuyyds/SteedDesk/releases/latest) and accept the UAC prompt to register the background service.
 
 ---
 
 <a id="quickstart"></a>
 ## 🚀 Quick Start
 
-- **Same-Account Unattended**: Install **DeskKite** on both PCs, sign in with the same email (OTP or password), wait for the green P2P status dot, and click **Control Desktop**.
+- **Same-Account Unattended**: Install **SteedDesk** on both PCs, sign in with the same email (OTP or password), wait for the green P2P status dot, and click **Control Desktop**.
 - **Login-Free 6-Char Pairing**: Click **Guest Pairing**, generate a 6-character code on the host, enter it on the controller, and click **Launch Stream**. Disconnecting destroys the code and ephemeral mesh keys immediately.
 
 ---
@@ -208,8 +208,8 @@ flowchart TB
 **Prerequisites**: Rust (1.80+), Node.js (20+), Windows 10/11 SDK & MSVC Build Tools.
 
 ```powershell
-git clone https://github.com/jiuyyds/DeskKite.git
-Set-Location DeskKite
+git clone https://github.com/jiuyyds/SteedDesk.git
+Set-Location SteedDesk
 
 npm --prefix windows/app ci
 

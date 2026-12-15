@@ -199,7 +199,7 @@ extern "system" {
     fn DestroyEnvironmentBlock(lp_environment: *mut c_void) -> i32;
 }
 
-/// Launches the interactive desktop UI (`DeskKite.exe`) inside the active Windows console user
+/// Launches the interactive desktop UI (`SteedDesk.exe`) inside the active Windows console user
 /// session as the logged-in user (never as `SYSTEM`). Intended to be called from `FreeDeskService`
 /// or a LocalSystem silent-update helper via `freedesk-daemon.exe --launch-ui [--tray]`.
 pub fn launch_ui_in_active_session(ui_exe: &Path, start_in_tray: bool) -> Result<(), String> {

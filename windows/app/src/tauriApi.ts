@@ -5,9 +5,12 @@ import type {
   DaemonStatus,
   DeviceRecord,
   DisplayReport,
+  LanConsentStatus,
+  LanRequestSubmitResult,
   OcrRecognitionResult,
   OtpSentResult,
   QualityMode,
+  RouteKind,
   RuntimeStatus,
   StreamConnectResult,
   TempPairingCreateResponse,
@@ -23,7 +26,11 @@ export const api = {
   getUpdateStatus: () => invoke<UpdateStatus>("get_update_status"),
   checkUpdateNow: () => invoke<UpdateStatus>("check_update_now"),
   startRemoteControl: (params: {
-    targetIp: string;
+    targetIp: string | null;
+    lanIps?: string[];
+    expectedDeviceId?: string;
+    expectedPairingCode?: string;
+    gatewayPort?: number;
     targetName: string;
     meshSecret: string | null;
     qualityMode: QualityMode;
@@ -31,6 +38,10 @@ export const api = {
   }) =>
     invoke<StreamConnectResult>("start_remote_control", {
       targetIp: params.targetIp,
+      lanIps: params.lanIps,
+      expectedDeviceId: params.expectedDeviceId,
+      expectedPairingCode: params.expectedPairingCode,
+      gatewayPort: params.gatewayPort,
       targetName: params.targetName,
       meshSecret: params.meshSecret,
       qualityMode: params.qualityMode,
@@ -48,6 +59,8 @@ export const api = {
     qualityMode: QualityMode;
     measuredMbps: number;
     measuredRttMs: number;
+    route?: RouteKind;
+    viewOnly?: boolean;
   }) =>
     invoke<void>("open_remote_viewer", {
       targetIp: params.targetIp,
@@ -61,6 +74,8 @@ export const api = {
       qualityMode: params.qualityMode,
       measuredMbps: params.measuredMbps,
       measuredRttMs: params.measuredRttMs,
+      route: params.route,
+      viewOnly: params.viewOnly ?? false,
     }),
   fitViewerWindow: (contentWidth: number, contentHeight: number, chromeHeight: number) =>
     invoke<"native" | "fullscreen">("fit_viewer_window", {
@@ -94,6 +109,54 @@ export const api = {
   setKeepAwake: (enabled: boolean) => invoke<void>("set_keep_awake", { enabled }),
   setPreferVirtualDisplay: (prefer: boolean) =>
     invoke<void>("set_prefer_virtual_display", { prefer }),
+  setLanDiscoverable: (enabled: boolean) =>
+    invoke<void>("set_lan_discoverable", { enabled }),
+  refreshLanPeers: () => invoke<void>("refresh_lan_peers"),
+  requestLanControl: (params: {
+    targetIp: string;
+    gatewayPort?: number;
+    controllerName?: string;
+  }) =>
+    invoke<LanRequestSubmitResult>("request_lan_control", {
+      targetIp: params.targetIp,
+      gatewayPort: params.gatewayPort,
+      controllerName: params.controllerName,
+    }),
+  pollLanControlRequest: (params: {
+    targetIp: string;
+    gatewayPort?: number;
+    requestId: string;
+  }) =>
+    invoke<LanConsentStatus>("poll_lan_control_request", {
+      targetIp: params.targetIp,
+      gatewayPort: params.gatewayPort,
+      requestId: params.requestId,
+    }),
+  cancelLanControlRequest: (params: {
+    targetIp: string;
+    gatewayPort?: number;
+    requestId: string;
+  }) =>
+    invoke<void>("cancel_lan_control_request", {
+      targetIp: params.targetIp,
+      gatewayPort: params.gatewayPort,
+      requestId: params.requestId,
+    }),
+  respondLanRequest: (requestId: string, approve: boolean) =>
+    invoke<void>("respond_lan_request", { requestId, approve }),
+  openLanConsentWindow: (params: {
+    requestId: string;
+    controllerName: string;
+    controllerIp: string;
+    expiresAtMs: number;
+  }) =>
+    invoke<void>("open_lan_consent_window", {
+      requestId: params.requestId,
+      controllerName: params.controllerName,
+      controllerIp: params.controllerIp,
+      expiresAtMs: params.expiresAtMs,
+    }),
+  closeLanConsentWindow: () => invoke<void>("close_lan_consent_window"),
   getDisplayStatus: () => invoke<DisplayReport>("get_display_status"),
   disconnectSession: () => invoke<void>("disconnect_session"),
   openControlToolbar: (targetName: string) =>
@@ -115,4 +178,6 @@ export const api = {
   destroyTempPairing: (code: string, sessionToken: string) =>
     invoke<TempPairingDestroyResponse>("destroy_temp_pairing", { code, sessionToken }),
   getActiveTempPairing: () => invoke<ActiveTempPairing | null>("get_active_temp_pairing"),
+  setTrayState: (trayState: "standing" | "rearing" | "galloping") =>
+    invoke<void>("set_tray_state", { trayState }),
 };

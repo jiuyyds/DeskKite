@@ -3,6 +3,7 @@ import { Link2, Monitor, Settings } from "lucide-react";
 import appIcon from "./assets/app-icon.png";
 import { ControlledNotice } from "./components/ControlledNotice";
 import { DashboardView } from "./components/DashboardView";
+import { LanConsentDialog } from "./components/LanConsentDialog";
 import { LoginView } from "./components/LoginView";
 import { OverlayToolbar } from "./components/OverlayToolbar";
 import { RemoteViewer } from "./components/RemoteViewer";
@@ -23,6 +24,9 @@ export function App() {
   if (hash.startsWith("#controlled-notice")) {
     return <ControlledNotice />;
   }
+  if (hash.startsWith("#lan-consent")) {
+    return <LanConsentDialog />;
+  }
   return <MainApp />;
 }
 
@@ -34,6 +38,8 @@ function MainApp() {
   const [guestPairing, setGuestPairing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const lastNoticedController = useRef<string | null>(null);
+  const lastConsentReqId = useRef<string | null>(null);
+  const lastTrayStateRef = useRef<"standing" | "rearing" | "galloping" | null>(null);
 
   const loadAll = useCallback(async () => {
     try {
@@ -84,10 +90,59 @@ function MainApp() {
     }
   }, [boot?.status.active_controlled_by, boot?.status.active_controlling]);
 
+  useEffect(() => {
+    const req = boot?.status.pending_lan_request ?? null;
+    if (req) {
+      if (req.request_id !== lastConsentReqId.current) {
+        lastConsentReqId.current = req.request_id;
+        void api
+          .openLanConsentWindow({
+            requestId: req.request_id,
+            controllerName: req.controller_name,
+            controllerIp: req.controller_ip,
+            expiresAtMs: req.expires_at_ms,
+          })
+          .catch(() => {});
+      }
+    } else if (lastConsentReqId.current !== null) {
+      lastConsentReqId.current = null;
+      void api.closeLanConsentWindow().catch(() => {});
+    }
+  }, [boot?.status.pending_lan_request]);
+
+  useEffect(() => {
+    const isStreaming = Boolean(
+      boot?.status.active_controlling || boot?.status.active_controlled_by,
+    );
+    let nextState: "standing" | "rearing" | "galloping" = "standing";
+    if (isStreaming) {
+      nextState = "galloping";
+    } else if (boot) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const selfId = boot.status.device_id;
+      const hasOnlineAccountDevice = devices.some(
+        (d) =>
+          d.id !== selfId &&
+          d.allow_remote &&
+          nowSec - d.last_seen_at <= 90,
+      );
+      const hasOnlineLanPeer = (boot.status.lan_peers ?? []).some(
+        (p) => p.allow_remote && !p.busy,
+      );
+      if (hasOnlineAccountDevice || hasOnlineLanPeer) {
+        nextState = "rearing";
+      }
+    }
+    if (lastTrayStateRef.current !== nextState) {
+      lastTrayStateRef.current = nextState;
+      void api.setTrayState(nextState).catch(() => {});
+    }
+  }, [boot, devices]);
+
   if (!boot) {
     return (
       <div className="loading-screen">
-        <img src={appIcon} alt="DeskKite" className="loading-logo" />
+        <img src={appIcon} alt="SteedDesk" className="loading-logo" />
         <p>{loadError ? `${t("loadFailed")}${loadError}` : t("loading")}</p>
       </div>
     );
@@ -100,6 +155,8 @@ function MainApp() {
           defaultHostname={boot.hostname}
           isGuest={true}
           activeControlledBy={boot.status.active_controlled_by}
+          lanPeers={boot.status.lan_peers ?? []}
+          onRefresh={loadAll}
           onBackToLogin={() => setGuestPairing(false)}
         />
       );
@@ -123,8 +180,8 @@ function MainApp() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="sidebar-brand">
-          <img src={appIcon} alt="DeskKite" className="brand-logo-img small" />
-          <span>DeskKite</span>
+          <img src={appIcon} alt="SteedDesk" className="brand-logo-img small" />
+          <span>SteedDesk</span>
         </div>
 
         <nav className="nav-list">
@@ -183,6 +240,8 @@ function MainApp() {
               defaultHostname={boot.hostname}
               isGuest={false}
               activeControlledBy={boot.status.active_controlled_by}
+              lanPeers={boot.status.lan_peers ?? []}
+              onRefresh={loadAll}
             />
           ) : (
             <SettingsView

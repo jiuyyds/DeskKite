@@ -14,6 +14,20 @@ $tauriDir = Join-Path $appDir "src-tauri"
 $bundleResDir = Join-Path $tauriDir "bundle-resources"
 $failures = New-Object System.Collections.Generic.List[string]
 
+function Get-Sha256Hex([string]$Path) {
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+      return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace("-", "").ToLowerInvariant()
+    } finally {
+      $stream.Dispose()
+    }
+  } finally {
+    $sha.Dispose()
+  }
+}
+
 function Pass($msg) {
   Write-Host "[PASS] $msg" -ForegroundColor Green
 }
@@ -23,7 +37,7 @@ function Fail($msg) {
   $failures.Add($msg) | Out-Null
 }
 
-Write-Host "=== DeskKite Release & Rollback Verification ===" -ForegroundColor Cyan
+Write-Host "=== SteedDesk Release & Rollback Verification ===" -ForegroundColor Cyan
 
 # 1. Four-file version consistency
 $rootCargoText = Get-Content -Raw (Join-Path $root "Cargo.toml")
@@ -133,8 +147,8 @@ try {
 
 # 4. Installer & PE version verification
 $nsisDir = Join-Path $tauriDir "target\release\bundle\nsis"
-$expectedInstaller = Join-Path $nsisDir "DeskKite_${ExpectedVersion}_x64-setup.exe"
-$uiExe = Join-Path $tauriDir "target\release\DeskKite.exe"
+$expectedInstaller = Join-Path $nsisDir "SteedDesk_${ExpectedVersion}_x64-setup.exe"
+$uiExe = Join-Path $tauriDir "target\release\SteedDesk.exe"
 
 if ($RequireInstaller -or (Test-Path $expectedInstaller)) {
   if (Test-Path $expectedInstaller) {
@@ -153,30 +167,30 @@ if ($RequireInstaller -or (Test-Path $uiExe)) {
   if (Test-Path $uiExe) {
     $vi = (Get-Item $uiExe).VersionInfo
     if ($vi.ProductVersion -and $vi.ProductVersion.StartsWith($ExpectedVersion)) {
-      Pass "Built DeskKite.exe PE ProductVersion matches: $($vi.ProductVersion)"
+      Pass "Built SteedDesk.exe PE ProductVersion matches: $($vi.ProductVersion)"
     } else {
-      Fail "Built DeskKite.exe PE ProductVersion mismatch: got '$($vi.ProductVersion)', expected prefix '$ExpectedVersion'"
+      Fail "Built SteedDesk.exe PE ProductVersion mismatch: got '$($vi.ProductVersion)', expected prefix '$ExpectedVersion'"
     }
   } else {
-    Fail "Built DeskKite.exe missing: $uiExe"
+    Fail "Built SteedDesk.exe missing: $uiExe"
   }
 }
 
 # 5. Sandbox silent-patch .bak rollback test
-$sandbox = Join-Path $env:TEMP ("deskkite-rollback-verify-" + [Guid]::NewGuid().ToString("N"))
+$sandbox = Join-Path $env:TEMP ("steeddesk-rollback-verify-" + [Guid]::NewGuid().ToString("N"))
 try {
   $installDir = Join-Path $sandbox "install"
   $stageDir = Join-Path $sandbox "stage"
   New-Item -ItemType Directory -Path $installDir, $stageDir -Force | Out-Null
 
-  $f1 = Join-Path $installDir "DeskKite.exe"
+  $f1 = Join-Path $installDir "SteedDesk.exe"
   $f2 = Join-Path $installDir "freedesk-daemon.exe"
   [System.IO.File]::WriteAllText($f1, "ORIGINAL_UI_BINARY_v0.2.3")
   [System.IO.File]::WriteAllText($f2, "ORIGINAL_DAEMON_BINARY_v0.2.3")
-  $origHash1 = (Get-FileHash -Algorithm SHA256 -Path $f1).Hash
-  $origHash2 = (Get-FileHash -Algorithm SHA256 -Path $f2).Hash
+  $origHash1 = Get-Sha256Hex $f1
+  $origHash2 = Get-Sha256Hex $f2
 
-  $new1 = Join-Path $stageDir "DeskKite.exe"
+  $new1 = Join-Path $stageDir "SteedDesk.exe"
   [System.IO.File]::WriteAllText($new1, "PATCHED_UI_BINARY_v0.2.4")
   $new2 = Join-Path $stageDir "freedesk-daemon.exe"
 
@@ -206,8 +220,8 @@ try {
     }
   }
 
-  $afterHash1 = (Get-FileHash -Algorithm SHA256 -Path $f1).Hash
-  $afterHash2 = (Get-FileHash -Algorithm SHA256 -Path $f2).Hash
+  $afterHash1 = Get-Sha256Hex $f1
+  $afterHash2 = Get-Sha256Hex $f2
   if ($swapFailed -and $afterHash1 -eq $origHash1 -and $afterHash2 -eq $origHash2) {
     Pass "Sandbox .bak atomic rollback verified (both targets restored byte-for-byte)"
   } else {
@@ -229,17 +243,17 @@ if ($CheckLive) {
     Fail "Live service FreeDeskService not running (status=$st)"
   }
 
-  $liveUi = "C:\Program Files\DeskKite\DeskKite.exe"
-  $liveDaemon = "C:\Program Files\DeskKite\freedesk-daemon.exe"
+  $liveUi = "C:\Program Files\SteedDesk\SteedDesk.exe"
+  $liveDaemon = "C:\Program Files\SteedDesk\freedesk-daemon.exe"
   if ((Test-Path $liveUi) -and (Test-Path $liveDaemon)) {
     $liveVer = (Get-Item $liveUi).VersionInfo.ProductVersion
     if ($liveVer -and $liveVer.StartsWith($ExpectedVersion)) {
-      Pass "Live installed DeskKite.exe matches expected version: $liveVer"
+      Pass "Live installed SteedDesk.exe matches expected version: $liveVer"
     } else {
-      Fail "Live installed DeskKite.exe version mismatch: got '$liveVer', expected '$ExpectedVersion'"
+      Fail "Live installed SteedDesk.exe version mismatch: got '$liveVer', expected '$ExpectedVersion'"
     }
   } else {
-    Fail "Live installed binaries missing under C:\Program Files\DeskKite"
+    Fail "Live installed binaries missing under C:\Program Files\SteedDesk"
   }
 
   $healthRaw = & curl.exe --noproxy "*" -sS --max-time 15 "$($ApiUrl.TrimEnd('/'))/api/health" 2>&1

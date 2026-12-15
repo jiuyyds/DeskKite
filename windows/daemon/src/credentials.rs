@@ -10,6 +10,10 @@ use windows_sys::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB,
 };
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StoredSession {
     pub email: String,
@@ -21,6 +25,8 @@ pub struct StoredSession {
     pub allow_remote: bool,
     pub keep_awake: bool,
     pub prefer_virtual_display: bool,
+    #[serde(default = "default_true")]
+    pub lan_discoverable: bool,
 }
 
 pub fn default_session_path() -> PathBuf {
@@ -144,6 +150,7 @@ mod tests {
             allow_remote: true,
             keep_awake: true,
             prefer_virtual_display: false,
+            lan_discoverable: true,
         };
 
         save_session(&tmp, &session).unwrap();
@@ -151,5 +158,16 @@ mod tests {
         assert_eq!(loaded, session);
         clear_session(&tmp).unwrap();
         assert!(load_session(&tmp).unwrap().is_none());
+    }
+
+    #[test]
+    fn legacy_stored_session_defaults_lan_discoverable_true() {
+        let json = r#"{
+            "email":"a@b.com","user_id":"u1","device_id":"d1","device_name":"PC",
+            "refresh_token":"rt","mesh":{"network_name":"n","network_secret":"s"},
+            "allow_remote":true,"keep_awake":true,"prefer_virtual_display":false
+        }"#;
+        let parsed: StoredSession = serde_json::from_str(json).unwrap();
+        assert!(parsed.lan_discoverable);
     }
 }

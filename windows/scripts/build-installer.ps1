@@ -20,10 +20,15 @@ if (-not (Test-Path $etCore)) {
 }
 
 # 2. Build release freedesk-daemon.exe
-if (-not $env:DESKKITE_BUILD) {
-  $env:DESKKITE_BUILD = (Get-Date -Format "yyMMddHHmm")
+if (-not $env:STEEDDESK_BUILD) {
+  if ($env:DESKKITE_BUILD) {
+    $env:STEEDDESK_BUILD = $env:DESKKITE_BUILD
+  } else {
+    $env:STEEDDESK_BUILD = (Get-Date -Format "yyMMddHHmm")
+  }
 }
-Write-Host "Building release freedesk-daemon.exe (DESKKITE_BUILD=$($env:DESKKITE_BUILD))..."
+$env:DESKKITE_BUILD = $env:STEEDDESK_BUILD
+Write-Host "Building release freedesk-daemon.exe (STEEDDESK_BUILD=$($env:STEEDDESK_BUILD))..."
 Push-Location $root
 try {
   cargo build --release -p freedesk-daemon --bin freedesk-daemon

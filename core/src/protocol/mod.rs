@@ -1,4 +1,4 @@
-//! DeskKite v0.2.1 WebSocket streaming protocol and platform-independent video helpers.
+//! SteedDesk WebSocket streaming protocol and platform-independent video helpers.
 //! Authentication, transport, capture and input injection belong to each host.
 
 pub mod abr;

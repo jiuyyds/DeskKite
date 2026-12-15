@@ -93,6 +93,40 @@ function formatMesh(user: UserRow) {
   };
 }
 
+function isValidLanIpv4(ip: string): boolean {
+  const m = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return false;
+  const parts = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+  if (parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b] = parts;
+  if (a === 10 && b === 144) return false; // Exclude EasyTier virtual LAN range
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+function sanitizeLanIps(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!isValidLanIpv4(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+function parseStoredLanIps(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    return sanitizeLanIps(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
 function formatDevice(device: DeviceRow) {
   return {
     id: device.id,
@@ -102,6 +136,7 @@ function formatDevice(device: DeviceRow) {
     os: device.os,
     device_pubkey: device.device_pubkey,
     virtual_ip: device.virtual_ip,
+    lan_ips: parseStoredLanIps(device.lan_ips),
     allow_remote: device.allow_remote === 1,
     prefer_virtual_display: device.prefer_virtual_display === 1,
     last_seen_at: device.last_seen_at,
@@ -219,7 +254,7 @@ async function handleSendEmailOtp(request: Request, env: Env): Promise<Response>
   const expiresAt = now + OTP_TTL_SECONDS;
 
   if (env.RESEND_API_KEY) {
-    const from = env.MAIL_FROM ?? "FreeDesk <noreply@xiaojiu.men>";
+    const from = env.MAIL_FROM ?? "SteedDesk <noreply@xiaojiu.men>";
     const mailRes = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: {
@@ -229,11 +264,11 @@ async function handleSendEmailOtp(request: Request, env: Env): Promise<Response>
       body: JSON.stringify({
         from,
         to: [email],
-        subject: `FreeDesk 登录验证码：${code}`,
-        text: `你的 FreeDesk 登录验证码是：${code}，10 分钟内有效。如非本人操作请忽略。`,
+        subject: `SteedDesk 登录验证码：${code}`,
+        text: `你的 SteedDesk 登录验证码是：${code}，10 分钟内有效。如非本人操作请忽略。`,
         html: `<div style="font-family:sans-serif;line-height:1.6;color:#111827">
-  <h2 style="margin:0 0 12px">FreeDesk 登录验证码</h2>
-  <p style="margin:0 0 16px">你正在登录 FreeDesk，请在客户端输入以下 6 位验证码（10 分钟内有效）：</p>
+  <h2 style="margin:0 0 12px">SteedDesk 登录验证码</h2>
+  <p style="margin:0 0 16px">你正在登录 SteedDesk，请在客户端输入以下 6 位验证码（10 分钟内有效）：</p>
   <div style="font-size:28px;font-weight:700;letter-spacing:6px;padding:12px 18px;background:#f3f4f6;border-radius:8px;display:inline-block">${code}</div>
   <p style="margin:16px 0 0;color:#6b7280;font-size:12px">如非本人操作，请忽略此邮件。</p>
 </div>`,
@@ -455,6 +490,7 @@ async function handleRegisterDevice(
     os?: string;
     device_pubkey?: string | null;
     virtual_ip?: string | null;
+    lan_ips?: unknown;
     allow_remote?: boolean;
     prefer_virtual_display?: boolean;
   }>(request);
@@ -474,6 +510,8 @@ async function handleRegisterDevice(
   const os = typeof body.os === "string" && body.os.trim() ? body.os.trim().slice(0, 64) : "windows";
   const devicePubkey = typeof body.device_pubkey === "string" ? body.device_pubkey : null;
   const virtualIp = typeof body.virtual_ip === "string" ? body.virtual_ip : null;
+  const lanIpsProvided = body.lan_ips !== undefined;
+  const lanIpsJson = lanIpsProvided ? JSON.stringify(sanitizeLanIps(body.lan_ips)) : null;
   const allowRemote = body.allow_remote === false ? 0 : 1;
   const preferVirtualDisplay = body.prefer_virtual_display === true ? 1 : 0;
 
@@ -489,7 +527,8 @@ async function handleRegisterDevice(
     await env.DB.prepare(
       `UPDATE devices
        SET device_name = ?, hostname = ?, os = ?, device_pubkey = COALESCE(?, device_pubkey),
-           virtual_ip = COALESCE(?, virtual_ip), allow_remote = ?, prefer_virtual_display = ?, last_seen_at = ?
+           virtual_ip = COALESCE(?, virtual_ip), lan_ips = COALESCE(?, lan_ips),
+           allow_remote = ?, prefer_virtual_display = ?, last_seen_at = ?
        WHERE id = ? AND user_id = ?`,
     )
       .bind(
@@ -498,6 +537,7 @@ async function handleRegisterDevice(
         os,
         devicePubkey,
         virtualIp,
+        lanIpsJson,
         allowRemote,
         preferVirtualDisplay,
         now,
@@ -507,8 +547,8 @@ async function handleRegisterDevice(
       .run();
   } else {
     await env.DB.prepare(
-      `INSERT INTO devices (id, user_id, device_name, hostname, os, device_pubkey, virtual_ip, allow_remote, prefer_virtual_display, last_seen_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO devices (id, user_id, device_name, hostname, os, device_pubkey, virtual_ip, lan_ips, allow_remote, prefer_virtual_display, last_seen_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         requestedId,
@@ -518,6 +558,7 @@ async function handleRegisterDevice(
         os,
         devicePubkey,
         virtualIp,
+        lanIpsJson,
         allowRemote,
         preferVirtualDisplay,
         now,
@@ -565,6 +606,7 @@ async function handlePatchDevice(
     allow_remote?: boolean;
     prefer_virtual_display?: boolean;
     virtual_ip?: string | null;
+    lan_ips?: unknown;
     device_pubkey?: string | null;
   }>(request);
 
@@ -586,15 +628,17 @@ async function handlePatchDevice(
       : existing.prefer_virtual_display;
   const virtualIp =
     body.virtual_ip !== undefined ? body.virtual_ip : existing.virtual_ip;
+  const lanIpsJson =
+    body.lan_ips !== undefined ? JSON.stringify(sanitizeLanIps(body.lan_ips)) : existing.lan_ips;
   const devicePubkey =
     body.device_pubkey !== undefined ? body.device_pubkey : existing.device_pubkey;
 
   await env.DB.prepare(
     `UPDATE devices
-     SET device_name = ?, allow_remote = ?, prefer_virtual_display = ?, virtual_ip = ?, device_pubkey = ?
+     SET device_name = ?, allow_remote = ?, prefer_virtual_display = ?, virtual_ip = ?, lan_ips = ?, device_pubkey = ?
      WHERE id = ? AND user_id = ?`,
   )
-    .bind(deviceName, allowRemote, preferVirtualDisplay, virtualIp, devicePubkey, deviceId, auth.sub)
+    .bind(deviceName, allowRemote, preferVirtualDisplay, virtualIp, lanIpsJson, devicePubkey, deviceId, auth.sub)
     .run();
 
   const updated = await env.DB.prepare("SELECT * FROM devices WHERE id = ? AND user_id = ?")
@@ -618,15 +662,17 @@ async function handleDeviceHeartbeat(
     return errorJson("NOT_FOUND", "Device not found", 404);
   }
 
-  const body = (await readJsonBody<{ virtual_ip?: string | null; os?: string; arch?: string }>(request)) ?? {};
+  const body = (await readJsonBody<{ virtual_ip?: string | null; lan_ips?: unknown; os?: string; arch?: string }>(request)) ?? {};
   const now = Math.floor(Date.now() / 1000);
   const virtualIp = body.virtual_ip !== undefined ? body.virtual_ip : existing.virtual_ip;
+  const lanIpsJson =
+    body.lan_ips !== undefined ? JSON.stringify(sanitizeLanIps(body.lan_ips)) : existing.lan_ips;
   const os = typeof body.os === "string" && body.os.trim() ? body.os.trim().slice(0, 64) : existing.os;
 
   await env.DB.prepare(
-    "UPDATE devices SET last_seen_at = ?, virtual_ip = ?, os = ? WHERE id = ? AND user_id = ?",
+    "UPDATE devices SET last_seen_at = ?, virtual_ip = ?, lan_ips = ?, os = ? WHERE id = ? AND user_id = ?",
   )
-    .bind(now, virtualIp, os, deviceId, auth.sub)
+    .bind(now, virtualIp, lanIpsJson, os, deviceId, auth.sub)
     .run();
 
   const platform = os.trim().toLowerCase();
@@ -777,7 +823,7 @@ async function handleAdminPublishRelease(request: Request, env: Env): Promise<Re
   }
 
   const ext = kind === "installer" ? "exe" : "zip";
-  const r2Key = `deskkite-${platform}-${arch}-${version}-b${build}-${kind}.${ext}`;
+  const r2Key = `steeddesk-${platform}-${arch}-${version}-b${build}-${kind}.${ext}`;
   const putObj = await env.RELEASES_BUCKET.put(r2Key, request.body, {
     httpMetadata: {
       contentType: kind === "installer" ? "application/vnd.microsoft.portable-executable" : "application/zip",
@@ -944,6 +990,7 @@ async function handlePairingCreate(request: Request, env: Env): Promise<Response
     (await readJsonBody<{
       host_name?: string;
       virtual_ip?: string | null;
+      lan_ips?: unknown;
       prefer_virtual_display?: boolean;
     }>(request)) ?? {};
 
@@ -952,9 +999,11 @@ async function handlePairingCreate(request: Request, env: Env): Promise<Response
   const hostName =
     typeof body.host_name === "string" && body.host_name.trim()
       ? body.host_name.trim().slice(0, 128)
-      : "DeskKite 被控端";
+      : "SteedDesk 被控端";
   const hostVirtualIp =
     typeof body.virtual_ip === "string" && body.virtual_ip.trim() ? body.virtual_ip.trim() : null;
+  const hostLanIps = sanitizeLanIps(body.lan_ips);
+  const hostLanIpsJson = hostLanIps.length > 0 ? JSON.stringify(hostLanIps) : null;
   const preferVirtualDisplay = body.prefer_virtual_display === true ? 1 : 0;
 
   const createdByUserId = await resolveOptionalUserId(request, env);
@@ -975,17 +1024,18 @@ async function handlePairingCreate(request: Request, env: Env): Promise<Response
       await env.DB.prepare(
         `INSERT INTO temp_pairings (
            code, status, host_token_hash, controller_token_hash,
-           host_name, host_virtual_ip, host_prefer_virtual_display,
+           host_name, host_virtual_ip, host_lan_ips, host_prefer_virtual_display,
            controller_name, controller_virtual_ip,
            mesh_network_name, mesh_network_secret, created_by_user_id,
            expires_at, paired_at, destroyed_at, created_at
-         ) VALUES (?, 'waiting', ?, NULL, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, NULL, NULL, ?)`,
+         ) VALUES (?, 'waiting', ?, NULL, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, NULL, NULL, ?)`,
       )
         .bind(
           candidate,
           hostTokenHash,
           hostName,
           hostVirtualIp,
+          hostLanIpsJson,
           preferVirtualDisplay,
           meshNetworkName,
           meshNetworkSecret,
@@ -1048,7 +1098,7 @@ async function handlePairingJoin(request: Request, env: Env): Promise<Response> 
   if (!existing || existing.status === "destroyed" || existing.expires_at <= now) {
     if (existing && existing.status !== "destroyed" && existing.expires_at <= now) {
       await env.DB.prepare(
-        "UPDATE temp_pairings SET status = 'destroyed', mesh_network_secret = '', destroyed_at = ? WHERE code = ?",
+        "UPDATE temp_pairings SET status = 'destroyed', mesh_network_secret = '', host_lan_ips = NULL, destroyed_at = ? WHERE code = ?",
       )
         .bind(now, code)
         .run();
@@ -1095,6 +1145,7 @@ async function handlePairingJoin(request: Request, env: Env): Promise<Response> 
     host: {
       host_name: existing.host_name,
       host_virtual_ip: existing.host_virtual_ip,
+      host_lan_ips: parseStoredLanIps(existing.host_lan_ips),
       prefer_virtual_display: existing.host_prefer_virtual_display === 1,
     },
     mesh: {
@@ -1110,6 +1161,7 @@ async function handlePairingStatus(request: Request, env: Env): Promise<Response
     code?: string;
     session_token?: string;
     virtual_ip?: string | null;
+    lan_ips?: unknown;
   }>(request);
 
   if (!body || typeof body.code !== "string" || typeof body.session_token !== "string") {
@@ -1136,27 +1188,36 @@ async function handlePairingStatus(request: Request, env: Env): Promise<Response
   if (status !== "destroyed" && row.expires_at <= now) {
     status = "destroyed";
     destroyedAt = now;
+    row.host_lan_ips = null;
     await env.DB.prepare(
-      "UPDATE temp_pairings SET status = 'destroyed', mesh_network_secret = '', destroyed_at = ? WHERE code = ?",
+      "UPDATE temp_pairings SET status = 'destroyed', mesh_network_secret = '', host_lan_ips = NULL, destroyed_at = ? WHERE code = ?",
     )
       .bind(now, code)
       .run();
-  } else if (
-    status !== "destroyed" &&
-    typeof body.virtual_ip === "string" &&
-    body.virtual_ip.trim()
-  ) {
-    const vip = body.virtual_ip.trim();
-    if (role === "host" && vip !== row.host_virtual_ip) {
-      await env.DB.prepare("UPDATE temp_pairings SET host_virtual_ip = ? WHERE code = ?")
-        .bind(vip, code)
-        .run();
-      row.host_virtual_ip = vip;
-    } else if (role === "controller" && vip !== row.controller_virtual_ip) {
-      await env.DB.prepare("UPDATE temp_pairings SET controller_virtual_ip = ? WHERE code = ?")
-        .bind(vip, code)
-        .run();
-      row.controller_virtual_ip = vip;
+  } else if (status !== "destroyed") {
+    if (typeof body.virtual_ip === "string" && body.virtual_ip.trim()) {
+      const vip = body.virtual_ip.trim();
+      if (role === "host" && vip !== row.host_virtual_ip) {
+        await env.DB.prepare("UPDATE temp_pairings SET host_virtual_ip = ? WHERE code = ?")
+          .bind(vip, code)
+          .run();
+        row.host_virtual_ip = vip;
+      } else if (role === "controller" && vip !== row.controller_virtual_ip) {
+        await env.DB.prepare("UPDATE temp_pairings SET controller_virtual_ip = ? WHERE code = ?")
+          .bind(vip, code)
+          .run();
+        row.controller_virtual_ip = vip;
+      }
+    }
+    if (role === "host" && body.lan_ips !== undefined) {
+      const sanitized = sanitizeLanIps(body.lan_ips);
+      const nextJson = sanitized.length > 0 ? JSON.stringify(sanitized) : null;
+      if (nextJson !== row.host_lan_ips) {
+        await env.DB.prepare("UPDATE temp_pairings SET host_lan_ips = ? WHERE code = ?")
+          .bind(nextJson, code)
+          .run();
+        row.host_lan_ips = nextJson;
+      }
     }
   }
 
@@ -1167,6 +1228,7 @@ async function handlePairingStatus(request: Request, env: Env): Promise<Response
     status,
     host_name: row.host_name,
     host_virtual_ip: row.host_virtual_ip,
+    host_lan_ips: status === "destroyed" ? [] : parseStoredLanIps(row.host_lan_ips),
     host_prefer_virtual_display: row.host_prefer_virtual_display === 1,
     controller_name: row.controller_name,
     controller_virtual_ip: row.controller_virtual_ip,
@@ -1199,7 +1261,7 @@ async function handlePairingDestroy(request: Request, env: Env): Promise<Respons
   const now = Math.floor(Date.now() / 1000);
   const destroyedAt = row.destroyed_at ?? now;
   await env.DB.prepare(
-    "UPDATE temp_pairings SET status = 'destroyed', mesh_network_secret = '', destroyed_at = COALESCE(destroyed_at, ?) WHERE code = ?",
+    "UPDATE temp_pairings SET status = 'destroyed', mesh_network_secret = '', host_lan_ips = NULL, destroyed_at = COALESCE(destroyed_at, ?) WHERE code = ?",
   )
     .bind(now, code)
     .run();

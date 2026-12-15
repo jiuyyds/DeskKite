@@ -3,8 +3,8 @@ name = "freedesk-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "DeskKite shared device, connection, session and streaming protocols"
-repository = "https://github.com/jiuyyds/DeskKite"
+description = "SteedDesk shared device, connection, session and streaming protocols"
+repository = "https://github.com/jiuyyds/SteedDesk"
 include = ["/src/**", "/tests/**", "/Cargo.toml", "/README.md"]
 
 [dependencies]

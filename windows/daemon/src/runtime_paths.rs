@@ -61,7 +61,7 @@ mod tests {
 
     #[test]
     fn finds_development_runtime_without_overriding_installed_runtime() {
-        let repo = std::env::temp_dir().join(format!("deskkite-runtime-{}", std::process::id()));
+        let repo = std::env::temp_dir().join(format!("steeddesk-runtime-{}", std::process::id()));
         std::fs::create_dir(&repo).unwrap();
         let executable_dir = repo.join("target/release");
         let windows = repo.join("windows");

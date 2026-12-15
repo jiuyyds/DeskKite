@@ -151,6 +151,7 @@ async function main() {
       hostname: "HOME-PC",
       os: "windows",
       virtual_ip: "10.144.0.10",
+      lan_ips: ["192.168.1.50", "10.144.99.99", "169.254.1.1", "8.8.8.8", "172.16.0.10", "192.168.1.50"],
       allow_remote: true,
       prefer_virtual_display: false,
     },
@@ -159,10 +160,12 @@ async function main() {
   const deviceId = devReg.json.device.id;
   assert.equal(devReg.json.device.device_name, "Home Desktop");
   assert.equal(devReg.json.device.allow_remote, true);
+  assert.deepEqual(devReg.json.device.lan_ips, ["192.168.1.50", "172.16.0.10"]);
 
   const listA = await req("/api/devices", { token: tokenA });
   assert.equal(listA.status, 200);
   assert.equal(listA.json.devices.length, 1);
+  assert.deepEqual(listA.json.devices[0].lan_ips, ["192.168.1.50", "172.16.0.10"]);
 
   const patched = await req(`/api/devices/${deviceId}`, {
     method: "PATCH",
@@ -179,10 +182,12 @@ async function main() {
   const hb = await req(`/api/devices/${deviceId}/heartbeat`, {
     method: "POST",
     token: tokenA,
-    body: { virtual_ip: "10.144.0.11" },
+    body: { virtual_ip: "10.144.0.11", lan_ips: ["192.168.31.77", "10.144.0.11"] },
   });
   assert.equal(hb.status, 200);
   assert.ok(hb.json.last_seen_at > 0);
+  const listAfterHb = await req("/api/devices", { token: tokenA });
+  assert.deepEqual(listAfterHb.json.devices[0].lan_ips, ["192.168.31.77"]);
   const windows = await req("/api/updates/latest?platform=windows&arch=x64");
   assert.equal(windows.status, 200);
   assert.deepEqual(hb.json.latest_release, windows.json.release, "legacy Windows heartbeat");
@@ -301,12 +306,16 @@ async function main() {
   assert.equal(unnamed.status, 201);
   const unnamedSession = { code: unnamed.json.code, session_token: unnamed.json.host_token };
   const unnamedStatus = await req("/api/pairing/status", { method: "POST", body: unnamedSession });
-  assert.equal(unnamedStatus.json.host_name, "DeskKite 被控端");
+  assert.equal(unnamedStatus.json.host_name, "SteedDesk 被控端");
   assert.equal((await req("/api/pairing/destroy", { method: "POST", body: unnamedSession })).status, 200);
 
   const pCreate = await req("/api/pairing/create", {
     method: "POST",
-    body: { host_name: "Guest Host PC", prefer_virtual_display: true },
+    body: {
+      host_name: "Guest Host PC",
+      prefer_virtual_display: true,
+      lan_ips: ["192.168.50.8", "10.144.252.1", "127.0.0.1"],
+    },
   });
   assert.equal(pCreate.status, 201);
   assert.match(pCreate.json.code, /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/);
@@ -317,11 +326,16 @@ async function main() {
 
   const pStatusWaiting = await req("/api/pairing/status", {
     method: "POST",
-    body: { code: pCreate.json.code, session_token: pCreate.json.host_token },
+    body: {
+      code: pCreate.json.code,
+      session_token: pCreate.json.host_token,
+      lan_ips: ["192.168.50.8", "10.0.1.9"],
+    },
   });
   assert.equal(pStatusWaiting.status, 200);
   assert.equal(pStatusWaiting.json.role, "host");
   assert.equal(pStatusWaiting.json.status, "waiting");
+  assert.deepEqual(pStatusWaiting.json.host_lan_ips, ["192.168.50.8", "10.0.1.9"]);
 
   // Join with lowercase + space formatting
   const lowerSpacedCode = `${pCreate.json.code.slice(0, 3).toLowerCase()} ${pCreate.json.code.slice(3).toLowerCase()}`;
@@ -335,6 +349,7 @@ async function main() {
   assert.equal(pJoin.json.mesh.network_secret, pCreate.json.mesh.network_secret);
   assert.equal(pJoin.json.host.host_name, "Guest Host PC");
   assert.equal(pJoin.json.host.prefer_virtual_display, true);
+  assert.deepEqual(pJoin.json.host.host_lan_ips, ["192.168.50.8", "10.0.1.9"]);
 
   // Second join on same single-use code must fail with 409
   const pJoinSecond = await req("/api/pairing/join", {
@@ -374,6 +389,7 @@ async function main() {
   });
   assert.equal(pAfterDestroy.status, 200);
   assert.equal(pAfterDestroy.json.status, "destroyed");
+  assert.deepEqual(pAfterDestroy.json.host_lan_ips, []);
 
   // Joining after destroy returns 404
   const pJoinAfterDestroy = await req("/api/pairing/join", {
