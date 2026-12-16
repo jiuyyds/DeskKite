@@ -184,8 +184,7 @@ SteedDesk/
 │   ├── ipc/                           # Windows 應用程式與系統服務的本機通訊協定
 │   ├── scripts/                       # 執行環境下載、安裝包建置、發佈與顯示器偵測腳本
 │   └── runtime/                       # 腳本下載的 EasyTier 執行環境
-├── mac/                               # macOS
-├── ios/                               # iPhone 與 iPad
+├── apple/                             # macOS、iPhone 與 iPad 共用的 Xcode 專案與原始碼
 ├── android/
 └── linux/
 ```

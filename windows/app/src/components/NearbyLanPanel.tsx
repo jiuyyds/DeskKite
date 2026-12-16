@@ -113,10 +113,14 @@ export function NearbyLanPanel({
           setPendingReq(null);
 
           if (st.status === "approved") {
+            if (st.device_id !== peer.device_id || !st.session_secret?.trim()) {
+              onError(t("lanRequestExpired"));
+              return;
+            }
             const res = await api.startRemoteControl({
               targetIp: null,
               lanIps: [peer.lan_ip],
-              expectedDeviceId: st.device_id || peer.device_id,
+              expectedDeviceId: peer.device_id,
               gatewayPort: peer.gateway_port,
               targetName: st.host_name || peer.device_name,
               meshSecret: st.session_secret,

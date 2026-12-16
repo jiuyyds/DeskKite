@@ -599,7 +599,7 @@ impl ApiClient {
         device_id: &str,
         virtual_ip: Option<&str>,
     ) -> Result<HeartbeatResponse, ApiError> {
-        self.heartbeat_with_lan(access_token, device_id, virtual_ip, &[])
+        self.heartbeat_request(access_token, device_id, virtual_ip, None)
             .await
     }
 
@@ -610,12 +610,24 @@ impl ApiClient {
         virtual_ip: Option<&str>,
         lan_ips: &[String],
     ) -> Result<HeartbeatResponse, ApiError> {
+        self.heartbeat_request(access_token, device_id, virtual_ip, Some(lan_ips))
+            .await
+    }
+
+    async fn heartbeat_request(
+        &self,
+        access_token: &str,
+        device_id: &str,
+        virtual_ip: Option<&str>,
+        lan_ips: Option<&[String]>,
+    ) -> Result<HeartbeatResponse, ApiError> {
         let mut body = serde_json::json!({
             "virtual_ip": virtual_ip,
             "os": PLATFORM,
             "arch": ARCH,
         });
-        if !lan_ips.is_empty() {
+        // An explicit empty list clears addresses from the previous network.
+        if let Some(lan_ips) = lan_ips {
             body["lan_ips"] = serde_json::json!(lan_ips);
         }
         let res = self
@@ -703,7 +715,7 @@ impl ApiClient {
         session_token: &str,
         virtual_ip: Option<&str>,
     ) -> Result<TempPairingStatusResponse, ApiError> {
-        self.get_temp_pairing_status_with_lan(code, session_token, virtual_ip, &[])
+        self.get_temp_pairing_status_request(code, session_token, virtual_ip, None)
             .await
     }
 
@@ -714,12 +726,24 @@ impl ApiClient {
         virtual_ip: Option<&str>,
         lan_ips: &[String],
     ) -> Result<TempPairingStatusResponse, ApiError> {
+        self.get_temp_pairing_status_request(code, session_token, virtual_ip, Some(lan_ips))
+            .await
+    }
+
+    async fn get_temp_pairing_status_request(
+        &self,
+        code: &str,
+        session_token: &str,
+        virtual_ip: Option<&str>,
+        lan_ips: Option<&[String]>,
+    ) -> Result<TempPairingStatusResponse, ApiError> {
         let mut body = serde_json::json!({
             "code": code,
             "session_token": session_token,
             "virtual_ip": virtual_ip,
         });
-        if !lan_ips.is_empty() {
+        // An explicit empty list clears addresses from the previous network.
+        if let Some(lan_ips) = lan_ips {
             body["lan_ips"] = serde_json::json!(lan_ips);
         }
         let res = self
@@ -782,10 +806,10 @@ mod tests {
             other => other,
         };
         let other_os = if os == "windows" { "macos" } else { "windows" };
-        for (platform, cpu, accept) in [
-            (other_os, arch, false),
-            (os, "other", false),
-            (os, arch, true),
+        for (platform, cpu, accept, report_lan) in [
+            (other_os, arch, false, false),
+            (os, "other", false, true),
+            (os, arch, true, false),
         ] {
             let serve = async {
                 let (stream, _) = server.accept().await.unwrap();
@@ -804,10 +828,11 @@ mod tests {
                 let mut body = vec![0; length];
                 conn.read_exact(&mut body).await.unwrap();
                 let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                assert_eq!(
-                    payload,
-                    json!({"os": os, "arch": arch, "virtual_ip": "10.0.0.1"})
-                );
+                let mut expected = json!({"os": os, "arch": arch, "virtual_ip": "10.0.0.1"});
+                if report_lan {
+                    expected["lan_ips"] = json!([]);
+                }
+                assert_eq!(payload, expected);
                 let reply = json!({
                     "ok": true, "device_id": "id", "last_seen_at": 1,
                     "latest_release": {
@@ -823,8 +848,14 @@ mod tests {
                 );
                 conn.write_all(response.as_bytes()).await.unwrap();
             };
-            let (result, ()) =
-                tokio::join!(client.heartbeat("token", "id", Some("10.0.0.1")), serve);
+            let send = async {
+                if report_lan {
+                    client.heartbeat_with_lan("token", "id", Some("10.0.0.1"), &[]).await
+                } else {
+                    client.heartbeat("token", "id", Some("10.0.0.1")).await
+                }
+            };
+            let (result, ()) = tokio::join!(send, serve);
             assert_eq!(result.unwrap().latest_release.is_some(), accept);
         }
     }

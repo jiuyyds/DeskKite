@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "apple/Bridge", "windows/ipc", "windows/clipboard", "windows/daemon"]
+members = ["core", "apple/Rust/Bridge", "windows/ipc", "windows/clipboard", "windows/daemon"]
 default-members = ["core"]
 
 [workspace.package]

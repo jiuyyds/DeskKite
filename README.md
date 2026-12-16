@@ -42,7 +42,7 @@
 
 ---
 
-> **多端支持**　[Windows](windows/) 和 [macOS](mac/README.md) 均支持主控与被控，[iPhone 和 iPad](ios/README.md) 支持主控。打开 [DeskKite.xcodeproj](DeskKite.xcodeproj) 从源码构建，详见 [Apple 端编译和使用说明](apple/README.md)。下文的安装包和功能对照以 Windows 版为准。
+> **多端支持**　[Windows](windows/) 和 [macOS](apple/Docs/macOS.md) 均支持主控与被控，[iPhone 和 iPad](apple/Docs/iOS.md) 可以控制电脑，也可以通过六位配对码互相共享屏幕，观看方无法控制对方设备。打开 [apple/SteedDesk.xcodeproj](apple/SteedDesk.xcodeproj) 从源码构建，详见 [Apple 端编译和使用说明](apple/README.md)。下文的安装包和功能对照以 Windows 版为准。
 
 **SteedDesk**（原 DeskKite）是一款专为开发者、远程办公、局域网多机协作与亲友协助打造的开源 P2P 远程桌面工具。仅需一个约 **`30 MB`** 的单文件安装包，即同时内置**主控与被控双向一体**能力：
 
@@ -191,8 +191,8 @@ flowchart TB
 
 - **Phase 3：跨平台生态扩展（🚧 进行中）**
   - 已完成跨平台核心库 [core/](core/) 抽离与仓库目录重构
-  - [macOS 双向客户端](mac/README.md)（ScreenCaptureKit + VideoToolbox）
-  - [iPhone 与 iPad 主控端](ios/README.md)（触控手势、缩放与组合键）
+  - [macOS 双向客户端](apple/Docs/macOS.md)（ScreenCaptureKit + VideoToolbox）
+  - [iPhone 与 iPad 客户端](apple/Docs/iOS.md)（电脑远控、仅观看屏幕共享）
   - Linux 客户端（Wayland PipeWire / X11 + VA-API / NVENC）
   - Android 移动主控端
 
@@ -264,10 +264,10 @@ SteedDesk/
 │   ├── ipc/                           # Windows 应用与系统服务的本地通信协议
 │   ├── scripts/                       # 运行时下载、安装包构建、发布校验与显示器检测脚本
 │   └── runtime/                       # 脚本下载的 EasyTier 运行时
-├── DeskKite.xcodeproj/                # macOS 和 iOS 共享 Xcode 工程
 ├── apple/                             # SwiftUI、原生播放器、Rust 桥接、EasyTier 与测试
-├── mac/                               # Mac 屏幕共享、编码、键鼠及权限
-├── ios/                               # iPhone 与 iPad 应用资源
+│   ├── SteedDesk.xcodeproj/           # macOS 和 iOS 共享 Xcode 工程
+│   ├── Sources/Host/                  # Mac 屏幕共享、编码、键鼠及权限
+│   └── Resources/Assets.xcassets/     # iPhone 与 iPad 应用资源
 ├── android/                           # Android（预留）
 └── linux/                             # Linux（预留）
 ```

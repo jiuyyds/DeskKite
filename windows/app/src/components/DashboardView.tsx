@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useI18n, type MessageKey } from "../i18n";
 import { api } from "../tauriApi";
+import { createDeviceResolver } from "../accountDevices";
 import type {
   DaemonStatus,
   DeviceRecord,
@@ -34,22 +35,17 @@ function formatLastSeen(
   ts: number,
   isOffline: boolean | undefined,
   t: (key: MessageKey, vars?: Record<string, string | number>) => string,
-): { label: string; isOnline: boolean } {
-  if (isOffline) {
-    return { label: t("offline"), isOnline: false };
-  }
+): string {
+  if (isOffline) return t("offline");
   const nowSec = Math.floor(Date.now() / 1000);
   const diff = Math.max(0, nowSec - ts);
-  if (diff <= 300) {
-    return { label: t("online"), isOnline: true };
-  }
   if (diff < 3600) {
-    return { label: t("minAgo", { n: Math.floor(diff / 60) }), isOnline: false };
+    return t("minAgo", { n: Math.floor(diff / 60) });
   }
   if (diff < 86400) {
-    return { label: t("hourAgo", { n: Math.floor(diff / 3600) }), isOnline: false };
+    return t("hourAgo", { n: Math.floor(diff / 3600) });
   }
-  return { label: t("dayAgo", { n: Math.floor(diff / 86400) }), isOnline: false };
+  return t("dayAgo", { n: Math.floor(diff / 86400) });
 }
 
 export function DashboardView({
@@ -112,67 +108,19 @@ export function DashboardView({
     await onRefresh();
   }
 
-  const localVirtualIp = status.virtual_ip?.trim() || null;
-  const localLanIpSet = new Set((status.lan_ips ?? []).map((ip) => ip.trim()).filter(Boolean));
-
-  function isSelfDevice(dev: DeviceRecord): boolean {
-    if (status.device_id && dev.id === status.device_id) {
-      return true;
-    }
-    if (localVirtualIp && dev.virtual_ip && dev.virtual_ip.trim() === localVirtualIp) {
-      return true;
-    }
-    if (
-      localLanIpSet.size > 0 &&
-      (dev.lan_ips ?? []).some((ip) => localLanIpSet.has(ip.trim()))
-    ) {
-      return true;
-    }
-    return false;
-  }
-
-  const remoteMeshPeers = status.mesh_peers.filter(
-    (p) => !localVirtualIp || p.ipv4 !== localVirtualIp,
-  );
-  const peerByIp = new Map(remoteMeshPeers.map((p) => [p.ipv4, p]));
-  const peerByHostname = new Map(
-    remoteMeshPeers
-      .filter((p) => Boolean(p.hostname))
-      .map((p) => [p.hostname.toLowerCase(), p]),
-  );
-  const lanPeerById = new Map((status.lan_peers ?? []).map((p) => [p.device_id, p]));
-
-  function resolveDeviceLanIps(dev: DeviceRecord): string[] {
-    const out: string[] = [];
-    const lanPeer = lanPeerById.get(dev.id);
-    if (lanPeer?.lan_ip && !localLanIpSet.has(lanPeer.lan_ip.trim())) {
-      out.push(lanPeer.lan_ip);
-    }
-    for (const ip of dev.lan_ips ?? []) {
-      const trimmed = ip?.trim();
-      if (trimmed && !localLanIpSet.has(trimmed) && !out.includes(trimmed)) {
-        out.push(trimmed);
-      }
-    }
-    return out;
-  }
+  const resolveDevice = createDeviceResolver(status);
 
   async function handleConnect(dev: DeviceRecord, viewOnly = false) {
     setError(null);
     setNotice(null);
-    if (isSelfDevice(dev)) {
+    const { canConnect, targetIp, lanIps } = resolveDevice(dev);
+    if (!canConnect) {
       return;
     }
     if (status.active_controlled_by) {
       setError(t("controlledLockBanner", { name: status.active_controlled_by }));
       return;
     }
-    const peerMatch =
-      (dev.virtual_ip ? peerByIp.get(dev.virtual_ip) : undefined) ??
-      peerByHostname.get(dev.hostname.toLowerCase()) ??
-      peerByHostname.get(dev.device_name.toLowerCase());
-    const targetIp = dev.virtual_ip || peerMatch?.ipv4 || null;
-    const lanIps = resolveDeviceLanIps(dev);
     if (!targetIp && lanIps.length === 0) {
       setError(t("errNoVirtualIp"));
       return;
@@ -341,14 +289,8 @@ export function DashboardView({
       ) : (
         <div className="device-grid">
           {devices.map((dev, idx) => {
-            const isSelf = isSelfDevice(dev);
-            const seen = formatLastSeen(dev.last_seen_at, dev.is_offline, t);
-            const peer =
-              (dev.virtual_ip ? peerByIp.get(dev.virtual_ip) : undefined) ??
-              peerByHostname.get(dev.hostname.toLowerCase()) ??
-              peerByHostname.get(dev.device_name.toLowerCase());
-            const lanPeer = lanPeerById.get(dev.id);
-            const online = isSelf || (!dev.is_offline && (Boolean(peer) || Boolean(lanPeer) || seen.isOnline));
+            const { isSelf, peer, lanPeer, online, allowRemote, busy, canConnect } = resolveDevice(dev);
+            const disabled = !canConnect || connectingState?.id === dev.id || isBeingControlled;
 
             return (
               <div
@@ -403,7 +345,7 @@ export function DashboardView({
                 <div className="device-status-row">
                   <span className={`dot-label ${online ? "online" : "offline"}`}>
                     <i className="dot" />
-                    {isSelf ? t("selfOnline") : seen.label}
+                    {isSelf ? t("selfOnline") : online ? t("online") : formatLastSeen(dev.last_seen_at, dev.is_offline, t)}
                   </span>
                   {!isSelf &&
                     (lanPeer ? (
@@ -426,13 +368,7 @@ export function DashboardView({
                   <button
                     type="button"
                     className="btn-primary"
-                    disabled={
-                      isSelf ||
-                      !online ||
-                      !dev.allow_remote ||
-                      connectingState?.id === dev.id ||
-                      isBeingControlled
-                    }
+                    disabled={disabled}
                     onClick={() => void handleConnect(dev, false)}
                   >
                     <Play size={14} />
@@ -442,23 +378,20 @@ export function DashboardView({
                         ? t("cannotControlWhileControlled")
                         : connectingState?.id === dev.id && !connectingState.viewOnly
                           ? t("connectingStream")
-                          : !dev.allow_remote
+                          : !allowRemote
                             ? t("remoteDisabled")
-                            : online
-                              ? t("controlDesktop")
-                              : t("offline")}
+                            : busy
+                              ? t("lanPeerBusy")
+                              : online
+                                ? t("controlDesktop")
+                                : t("offline")}
                   </button>
                   {!isSelf && (
                     <button
                       type="button"
                       className="btn-secondary btn-view-only"
                       title={t("viewOnlyTitle")}
-                      disabled={
-                        !online ||
-                        !dev.allow_remote ||
-                        connectingState?.id === dev.id ||
-                        isBeingControlled
-                      }
+                      disabled={disabled}
                       onClick={() => void handleConnect(dev, true)}
                     >
                       <Eye size={14} />

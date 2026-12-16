@@ -11,10 +11,10 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
-    MAPVK_VK_TO_VSC, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, VIRTUAL_KEY,
+    KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
+    MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
@@ -293,7 +293,29 @@ pub fn inject_input(cmd: InputCommand, capture_rect: CaptureRect) {
         InputCommand::Key { vk, down, extended } => {
             send_key(vk, down, extended);
         }
+        InputCommand::Text(text) => send_inputs_with_desktop_retry(&unicode_inputs(&text)),
     }
+}
+
+fn unicode_inputs(text: &str) -> Vec<INPUT> {
+    // Send both halves of a surrogate pair in the same ordered SendInput batch.
+    let mut inputs = Vec::with_capacity(text.len() * 2);
+    for unit in text.encode_utf16() {
+        for flags in [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP] {
+            inputs.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(0),
+                        wScan: unit,
+                        dwFlags: flags,
+                        ..Default::default()
+                    },
+                },
+            });
+        }
+    }
+    inputs
 }
 
 fn build_mouse_input(
@@ -363,6 +385,23 @@ fn send_key(vk: u16, down: bool, extended: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unicode_input_pairs_each_utf16_unit_with_a_key_release() {
+        let inputs = unicode_inputs("中😀");
+        let units = [0x4e2d, 0xd83d, 0xde00];
+        let key_flags = [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP];
+        assert_eq!(inputs.len(), units.len() * 2);
+        for (pair, unit) in inputs.chunks_exact(2).zip(units) {
+            for (event, flags) in pair.iter().zip(key_flags) {
+                assert_eq!(event.r#type, INPUT_KEYBOARD);
+                let key = unsafe { event.Anonymous.ki };
+                assert_eq!(key.wVk, VIRTUAL_KEY(0));
+                assert_eq!(key.wScan, unit);
+                assert_eq!(key.dwFlags, flags);
+            }
+        }
+    }
 
     fn simulate_windows_virtual_desk_pixel(dx: i32, dy: i32, virt: CaptureRect) -> (i32, i32) {
         let px = virt.left + ((dx as i64 * virt.width as i64) >> 16) as i32;

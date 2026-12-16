@@ -10,7 +10,7 @@
 | `protocol` | 串流协商、控制消息、键鼠数据包、视频帧、码率调整和画面缩放 |
 | `pairing` | 保留早期 GameStream 兼容工具。当前六位码配对使用 `api` 和 `session` |
 
-Rust 工作区成员在 `[dependencies]` 下使用 `freedesk-core.workspace = true`。独立工程通过相对路径引用此目录。macOS 和 iOS 通过 [Apple 桥接库](../apple/Bridge/) 复用账号、配对、地址分配、探测和画质策略。
+Rust 工作区成员在 `[dependencies]` 下使用 `freedesk-core.workspace = true`。独立工程通过相对路径引用此目录。macOS 和 iOS 通过 [Apple 桥接库](../apple/Rust/Bridge/) 复用账号、配对、地址分配、探测和画质策略。
 
 在仓库根目录验证公共库和协议兼容性。
 

@@ -1,8 +1,8 @@
 import AppKit
+import Network
 import VideoToolbox
 
-/// Run independently of screen and Accessibility permissions. Only binds loopback.
-/// xcrun swiftc -target arm64-apple-macos14.0 apple/Viewer/*.swift mac/Host/*.swift apple/Tests/HostTests.swift -o /tmp/HostTests && /tmp/HostTests
+/// Run with apple/Scripts/test.sh. Tests bind only loopback and require no screen or input permissions.
 @main
 struct HostTests {
     @MainActor static func main() async throws {
@@ -11,6 +11,7 @@ struct HostTests {
         restartPrompts()
         try framing()
         try inputAndOptions()
+        textInput()
         try cursorVisibility()
         clipboardShortcuts()
         try await encode(hevc: false)
@@ -176,6 +177,41 @@ struct HostTests {
         precondition(key(88, true) == [] && key(88, false) == [])
     }
 
+    @MainActor static func textInput() {
+        let area = CGRect(x: 0, y: 0, width: 640, height: 360)
+        func parse(_ payload: Data) -> HostInputPacket? {
+            HostInputPacket(Data([0x16]) + payload, area: area)
+        }
+        let text = "直接输入 🌏"
+        let packet = parse(Data(text.utf8))
+        precondition(packet == .text(text), "Unicode text input was dropped")
+        precondition(packet?.relativePointer == nil)
+        precondition(parse(Data([0xef, 0xbb, 0xbf, 65])) == .text("\u{feff}A"))
+        let limit = Data(String(repeating: "🌏", count: 256).utf8)
+        precondition(parse(limit) != nil && parse(limit + [65]) == nil)
+        for invalid in [Data(), Data([0xff]), Data([0xf0, 0x9f, 0x8c]), Data([65, 0, 66]),
+                        Data([9]), Data([10]), Data([13]), Data([31]), Data([127])] {
+            precondition(parse(invalid) == nil)
+        }
+
+        // Inspect the real events without posting them to the user's desktop.
+        let longText = String(repeating: "a", count: 19) + "🌏" + String(repeating: "中文🍎", count: 90)
+        var output = ""
+        var expectingDown = true
+        HostInput().textEvents(longText) { event in
+            precondition(event.type == (expectingDown ? .keyDown : .keyUp))
+            if expectingDown {
+                var units = [UniChar](repeating: 0, count: 20)
+                var length = 0
+                event.keyboardGetUnicodeString(maxStringLength: units.count, actualStringLength: &length, unicodeString: &units)
+                precondition((1...20).contains(length))
+                output += String(decoding: units.prefix(length), as: UTF16.self)
+            }
+            expectingDown.toggle()
+        }
+        precondition(expectingDown && output == longText)
+    }
+
     static func inputAndOptions() throws {
         let area = CGRect(x: -800, y: 0, width: 800, height: 600)
         let move = Data([0x10, 0, 0, 0, 0x3f, 0, 0, 0x80, 0x3e])
@@ -195,6 +231,12 @@ struct HostTests {
         precondition(HostInputPacket(wheel, area: area) == .wheel(-120, 120))
         precondition(HostInputPacket(wheel, area: area)?.relativePointer == nil)
         precondition(HostInputPacket(key, area: area)?.relativePointer == nil)
+        let lan = HostOptions(["bitrate": "35000", "abr": "1"])
+        precondition(lan.nextBitrate(35_000, congested: false) == 41_800)
+        precondition(lan.nextBitrate(64_000, congested: false) == 65_000)
+        precondition(lan.nextBitrate(9_000, congested: true) == 8_000)
+        let manual = HostOptions(["bitrate": "35000", "abr": "0"])
+        precondition(manual.nextBitrate(35_000, congested: false) == 35_000)
         var options = HostOptions(["width": "1920", "height": "1080", "fps": "60"])
         let change = Data(#"{"type":"config","max_width":1280,"max_height":720,"bitrate_kbps":6000}"#.utf8)
         options.update(try JSONDecoder().decode(HostCommand.self, from: change))
@@ -254,6 +296,11 @@ struct HostTests {
     }
 
     static func framing() throws {
+        do {
+            _ = try HostRequest(Data("POST /lan/request HTTP/1.1\r\nContent-Length: 4097".utf8))
+            preconditionFailure("accepted a control request larger than the LAN payload limit")
+        } catch {}
+
         var ws = HostWebSocket()
         let mask: [UInt8] = [1, 2, 3, 4]
         // A fragmented, masked text message with an interleaved ping.
@@ -276,6 +323,76 @@ struct HostTests {
         }
         let large = HostWebSocket.encode(opcode: 2, payload: Data(count: 65_536))
         precondition(large.prefix(10) == Data([0x82, 127, 0, 0, 0, 0, 0, 1, 0, 0]))
+    }
+
+    // Exercise the HTTP and WebSocket wire formats over real sockets without
+    // opening a LAN port. Supply the route at the verified listener boundary.
+    @MainActor static func lanListener(_ server: HostServer, _ port: HostServer.Port,
+                                       source: String = "192.168.1.55") async throws -> NWListener {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        let listener = try NWListener(using: parameters)
+        let route = LANHost.Route(local: "192.168.1.20", remote: source)
+        listener.newConnectionHandler = { connection in
+            DispatchQueue.main.async { server.lan.onAccept?(connection, port, route) }
+        }
+        listener.start(queue: .main)
+        for _ in 0..<100 where listener.port?.rawValue ?? 0 == 0 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        precondition((listener.port?.rawValue ?? 0) > 0)
+        return listener
+    }
+
+    @MainActor static func approval(
+        _ server: HostServer, post: (String, Data) async throws -> [String: Any]
+    ) async throws -> String {
+        for source in ["127.0.0.1", "10.144.1.2", "8.8.8.8"] {
+            let allowed: Bool = try Core.local("lan_consent", ["input": ["op": "peer", "ip": source]])
+            precondition(!allowed, "accepted a nonphysical peer")
+        }
+        let lan = server.lan
+        var pending: PendingLAN?
+        lan.onPending = { pending = $0 }
+        defer { lan.onPending = nil }
+        let source = "192.168.1.55"
+        let body = Data(#"{"controller_name":"桌面 A","controller_device_id":"win","controller_ip":"other"}"#.utf8)
+        let path = "/lan/request"
+        func configure(discoverable: Bool, tag: String? = nil) {
+            server.configureLAN(deviceID: "host", addresses: [], pairingTag: tag,
+                                discoverable: discoverable, hostname: "Mac")
+        }
+        configure(discoverable: false)
+        precondition((try? lan.request(path: path, body: body, source: source)) == nil)
+        configure(discoverable: true, tag: "pair-tag")
+        precondition((try? lan.request(path: path, body: body, source: source)) == nil)
+        configure(discoverable: true)
+        func submit() async throws -> String {
+            let reply = try await post(path, body)
+            guard let id = reply["request_id"] as? String, pending?.requestId == id,
+                  pending?.controllerName == "桌面 A", pending?.controllerIp == source else {
+                preconditionFailure("request did not use the transport address")
+            }
+            return id
+        }
+        let cancelled = try await submit()
+        let cancel = try JSONSerialization.data(withJSONObject: ["request_id": cancelled])
+        _ = try await post(path + "/cancel", cancel)
+        precondition(pending == nil)
+        let id = try await submit()
+        try lan.respond(cancelled, approve: true)
+        precondition(pending?.requestId == id, "a stale prompt approved a new request")
+        try lan.respond(id, approve: true)
+        precondition(pending == nil)
+        let query = try JSONSerialization.data(withJSONObject: ["request_id": id])
+        let status = try await post(path + "/status", query)
+        guard status["status"] as? String == "approved", let key = status["session_secret"] as? String else {
+            preconditionFailure("no grant after approval")
+        }
+        precondition(key.count == 48 && key.allSatisfy(\.isHexDigit))
+        precondition(lan.accepts(key, from: source))
+        precondition(!lan.accepts(key, from: "192.168.1.54"))
+        return key
     }
 
     @MainActor static func network() async throws {
@@ -318,8 +435,9 @@ struct HostTests {
         other.stop()
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
-        func request(_ path: String, _ status: Int, key: String? = nil, body: Data? = nil) async throws -> [String: Any] {
-            var req = URLRequest(url: URL(string: "http://127.0.0.1:\(server.gatewayPort)" + path)!, timeoutInterval: 5)
+        func request(_ path: String, _ status: Int, key: String? = nil, body: Data? = nil,
+                     port: UInt16? = nil) async throws -> [String: Any] {
+            var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port ?? server.gatewayPort)" + path)!, timeoutInterval: 5)
             req.setValue(key, forHTTPHeaderField: "X-FreeDesk-Secret")
             if let body {
                 req.httpMethod = "POST"
@@ -334,16 +452,37 @@ struct HostTests {
         precondition(probe["bytes"] as? Int == 524288)
         _ = try await request("/host/capabilities", 403)
         _ = try await request("/host/capabilities", 403, key: "wrong")
+        // The mesh forward presents a loopback source. It must never access LAN approval.
+        _ = try await request("/lan/request", 403, key: "a+b=", body: Data("{}".utf8))
         let caps = try await request("/host/capabilities", 200, key: "a+b=")
         precondition(caps["stream_port"] as? Int == 48191 && caps["hostname"] as? String == "Mac")
-        func socket(_ path: String) -> URLSessionWebSocketTask {
-            let url = URL(string: "ws://127.0.0.1:\(server.streamPort)/" + path)!
+        server.configureLAN(deviceID: "host", addresses: [], pairingTag: "pair-tag",
+                            discoverable: true, hostname: "Mac")
+        let tagged = try await request("/host/capabilities", 200, key: "a+b=")
+        precondition(tagged["pairing_code_tag"] as? String == "pair-tag" && tagged["device_id"] as? String == "host")
+        let gateway = try await lanListener(server, .gateway)
+        let video = try await lanListener(server, .stream)
+        let otherPeer = try await lanListener(server, .stream, source: "192.168.1.54")
+        defer { gateway.cancel(); video.cancel(); otherPeer.cancel() }
+        let gatewayPort = gateway.port!.rawValue, videoPort = video.port!.rawValue
+        let grant = try await approval(server) { path, body in
+            try await request(path, 200, body: body, port: gatewayPort)
+        }
+        _ = try await request("/host/capabilities", 403, key: grant)
+        _ = try await request("/host/capabilities", 200, key: grant, port: gatewayPort)
+        // Run the shared Rust gateway client against the Swift host's real responses.
+        let plan: StreamPlan = try await Core.call("prepare", [
+            "port": gatewayPort, "secret": grant, "quality": "lan", "direct": true
+        ])
+        precondition(plan.streamPort == 48191 && plan.tier.bitrateKbps == 35_000)
+        func socket(_ path: String, port: UInt16? = nil) -> URLSessionWebSocketTask {
+            let url = URL(string: "ws://127.0.0.1:\(port ?? server.streamPort)/" + path)!
             let task = session.webSocketTask(with: url)
             task.resume()
             return task
         }
-        func reject(_ path: String) async {
-            let task = socket(path)
+        func reject(_ path: String, port: UInt16? = nil) async {
+            let task = socket(path, port: port)
             do {
                 _ = try await task.receive()
                 preconditionFailure("accepted a forbidden WebSocket connection")
@@ -352,12 +491,32 @@ struct HostTests {
         let path = "stream?secret=a%2Bb%3D&controller=%E6%A1%8C%E9%9D%A2+A&width=1280&height=720&fps=999&bitrate=1"
         let clipPath = "clipboard?secret=a%2Bb%3D"
         let key = Data([0x13, 65, 0, 1, 0])
+        await reject("stream?secret=" + grant)
+        let lanPath = "stream?secret=\(grant)&controller=changed&width=1280&height=720&fps=999&bitrate=1"
+        await reject(lanPath, port: otherPeer.port!.rawValue)
+        let lanStream = socket(lanPath, port: videoPort)
+        _ = try await lanStream.receive()
+        _ = try await request("/lan/request", 409, body: Data("{}".utf8), port: gatewayPort)
+        await reject(clipPath, port: videoPort)
+        let lanClip = "clipboard?secret=" + grant
+        await reject(lanClip, port: otherPeer.port!.rawValue)
+        let channel = socket(lanClip, port: videoPort)
+        _ = try await channel.receive()
+        _ = try await request("/host/disconnect", 403, key: "a+b=", body: Data())
+        precondition(!disconnected)
+        _ = try await request("/host/disconnect", 200, key: grant, body: Data(), port: gatewayPort)
+        precondition(disconnected)
+        disconnected = false
+        await reject(lanPath, port: videoPort)
+        _ = try await request("/host/capabilities", 403, key: grant, port: gatewayPort)
         precondition(!server.clipboardAllowed)
         await reject(clipPath)
         for flag in ["1", "TRUE"] {
             let viewer = socket(path + "&view_only=" + flag)
             _ = try await viewer.receive()
+            precondition(!server.lan.accepts(grant, from: "192.168.1.55"), "previous approval survived another stream")
             try await viewer.send(.data(key))
+            try await viewer.send(.data(Data([0x16]) + Data("中文".utf8)))
             // The following command confirms the preceding binary frame was processed.
             try await viewer.send(.string(#"{"type":"request_keyframe"}"#))
             for _ in 0..<50 where receivedCommand == nil {

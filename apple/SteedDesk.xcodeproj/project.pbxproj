@@ -1,0 +1,1151 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 54;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0163EAD8DEE885C8191B9D86 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3F1C7AC8D9AFCCB2BBC7C155 /* Foundation.framework */; };
+		08CA26347EB5E7910EE5D195 /* SteedDeskBroadcast.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 7A55EA381522DE0A3B126F3E /* SteedDeskBroadcast.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		08D817F7ADB2555135CB217A /* HostProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02C72B6D1A028CBEF966F5FE /* HostProtocol.swift */; };
+		0964FE509173E430B1F1E740 /* SharingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A077B81BDB2D692B49A134 /* SharingView.swift */; };
+		0EA61C6801F7FDCECFBB75BD /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 843FEF8D1F64801733F2F965 /* Cocoa.framework */; };
+		17876B288DEA8711E4F84885 /* HostInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = B65F537831AA50AC7317E204 /* HostInput.swift */; };
+		18759E5396FB87EFDE16A41B /* ViewerInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A488AEEAEB2851AA766CF51 /* ViewerInput.swift */; };
+		1D18644D051BDEE78AED63E0 /* ViewerSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3244E6C6F726D57F7C834976 /* ViewerSurface.swift */; };
+		22E943A238A8BB7F599D2F5D /* DeskStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF59D86CEE291F9958587B74 /* DeskStore.swift */; };
+		247AFE1DD3B4AC1AA2639F50 /* ViewerClipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3D347E23EA68A0AE9209DB0 /* ViewerClipboard.swift */; };
+		2D4B4FCF03D843DFC393E26D /* RemoteViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C331021C6CBB01A13E884316 /* RemoteViewer.swift */; };
+		2EFA3E6174BA06513BBB353D /* app-icon.png in Resources */ = {isa = PBXBuildFile; fileRef = 45E330CB1223F5B907CC2DE3 /* app-icon.png */; };
+		2FC17F543C998CCDB00F8202 /* ViewerTerminal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BCA904EA3E85DA8B05AF233 /* ViewerTerminal.swift */; };
+		3131C16FA00E63FBE7A7AC72 /* Mesh.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0BA3CA316C22D6A33AB617 /* Mesh.swift */; };
+		3EB2305D0CC2B0CFADF198C6 /* MacHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78859ED401423D88757D6FE7 /* MacHost.swift */; };
+		3F40C4E718CF8785F6267364 /* DevicesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE9623AAA62666FAAACAF68C /* DevicesView.swift */; };
+		418D5FBC966CD98EE94ACB8E /* LoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C801761C96B018B7CA258A7D /* LoginView.swift */; };
+		41F7B91AECF81D9B637A4500 /* ViewerSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 269513AA4259EA7460A2CB29 /* ViewerSocket.swift */; };
+		45B51BA9980145475C5C21D6 /* SteedDeskApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33044146F4EAFECBDC8E6B12 /* SteedDeskApp.swift */; };
+		4B3B8773E7B4BB58CD9758F7 /* LAN.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED0102AA0000000000000001 /* LAN.swift */; };
+		4CD4ECFDEAD584203BBDEFAE /* DeskStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF59D86CEE291F9958587B74 /* DeskStore.swift */; };
+		4D2804B171E3B97EC17C7C52 /* BroadcastVideo.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5549646E77E4CA90817934 /* BroadcastVideo.swift */; };
+		4D42915ECEA92E20258B8E98 /* Mesh.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0BA3CA316C22D6A33AB617 /* Mesh.swift */; };
+		505934C16CE89A95A383FF00 /* BroadcastState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80BB9E0FE02BA960F89536E1 /* BroadcastState.swift */; };
+		56C013E210E459846D6A94E8 /* BroadcastVideo.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5549646E77E4CA90817934 /* BroadcastVideo.swift */; };
+		5A3C0395F42BBDC62AEB9EE2 /* LoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C801761C96B018B7CA258A7D /* LoginView.swift */; };
+		5D15C960C92EBA29D36D41EA /* HostServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4422EC5DBE73D9DC031B9B52 /* HostServer.swift */; };
+		5D5486042C60BC8B788F997A /* ViewerSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D319B2EFCA288A9CAA857EE /* ViewerSession.swift */; };
+		65E01218CFDF3A8E3F855652 /* BroadcastState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80BB9E0FE02BA960F89536E1 /* BroadcastState.swift */; };
+		67FBEA41C80863316FDDC64B /* HostEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55BDA5C1473107385EB57AC3 /* HostEncoder.swift */; };
+		68575AF8DCE304975369F0DF /* BroadcastHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = D005A2FEC225F2CC170F308A /* BroadcastHost.swift */; };
+		6861D60FE93E50A837C04D74 /* HostCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B41C9FDA91144490163A09E /* HostCapture.swift */; };
+		694C6C1C005D3BBE3ECDC366 /* ViewerTerminal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BCA904EA3E85DA8B05AF233 /* ViewerTerminal.swift */; };
+		7213BB9E16B37FF3813119BD /* HostServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4422EC5DBE73D9DC031B9B52 /* HostServer.swift */; };
+		7231F5CC25BF57138BA3AD2A /* HostEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55BDA5C1473107385EB57AC3 /* HostEncoder.swift */; };
+		72EBBA054D11F3F6BD4EB8B3 /* ViewerVideo.swift in Sources */ = {isa = PBXBuildFile; fileRef = D05CFE8317F588F6727CECF9 /* ViewerVideo.swift */; };
+		7EFC276D37AC02DBEB9FD64C /* BroadcastHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = D005A2FEC225F2CC170F308A /* BroadcastHost.swift */; };
+		8A7265C6F50A22EA9AD1F1BD /* HostProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02C72B6D1A028CBEF966F5FE /* HostProtocol.swift */; };
+		8C00DC3364531EBDE39A64B2 /* ViewerSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D319B2EFCA288A9CAA857EE /* ViewerSession.swift */; };
+		8E42AD14ECB9EE8CCEBCDEE3 /* ViewerClipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3D347E23EA68A0AE9209DB0 /* ViewerClipboard.swift */; };
+		8E63A990B36BA354DFAFF31A /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = C31A4BE67EA7E2214908161F /* Keychain.swift */; };
+		98084078D617CA6AD722D39C /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60DC6B78E455BDE8C4C30AB4 /* PairingView.swift */; };
+		9A6CC2323CEB29045AEC55A2 /* ViewerOCR.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3AFCB51612B43B22A6FDB02 /* ViewerOCR.swift */; };
+		A5171FE2FF758B3C6E1157EA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 9D4B55611C91621A1509DB1B /* Assets.xcassets */; };
+		A8BBD485B6B77FFAFCCEBD1A /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60DC6B78E455BDE8C4C30AB4 /* PairingView.swift */; };
+		AFAFEEE4AA65754631C84751 /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = C31A4BE67EA7E2214908161F /* Keychain.swift */; };
+		B262050CC13D24E98696FD1F /* HostServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4422EC5DBE73D9DC031B9B52 /* HostServer.swift */; };
+		B2F82B806D6D8FAC88104665 /* ScreenCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29296C8B2D0489211B8E05CC /* ScreenCapture.swift */; };
+		B5D287B30F284872B1541207 /* ClipboardChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A5E5D1AE4FDEB1384D89AAC /* ClipboardChannel.swift */; };
+		B79529ADA8A189ED9FFEE2E7 /* LANHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED0104AA0000000000000001 /* LANHost.swift */; };
+		BA1463D75409473067F891CA /* ScreenSharingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE02815BAAC147BF0A14F32C /* ScreenSharingView.swift */; };
+		C17184BEF8827AF5E6A119B8 /* HostProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02C72B6D1A028CBEF966F5FE /* HostProtocol.swift */; };
+		C5C69FAE63553E4CCFEF9DA9 /* ViewerSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 269513AA4259EA7460A2CB29 /* ViewerSocket.swift */; };
+		CD60084622087398A1FE7118 /* ViewerVideo.swift in Sources */ = {isa = PBXBuildFile; fileRef = D05CFE8317F588F6727CECF9 /* ViewerVideo.swift */; };
+		D218D44233A91F6F877BA709 /* RemoteViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C331021C6CBB01A13E884316 /* RemoteViewer.swift */; };
+		D25D8A1455D7CAD12D173FBD /* ClipboardChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A5E5D1AE4FDEB1384D89AAC /* ClipboardChannel.swift */; };
+		D3CD52D013278B6FFBC6E60A /* HostEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55BDA5C1473107385EB57AC3 /* HostEncoder.swift */; };
+		D47D0AF0E1D9C822C67092CF /* SampleHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 632CF7EA100C876A3AE40E19 /* SampleHandler.swift */; };
+		D94168F8CD07B562E9BEF67F /* ViewerSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 269513AA4259EA7460A2CB29 /* ViewerSocket.swift */; };
+		DBD9B3E31CDB5F813EE138E0 /* ViewerSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3244E6C6F726D57F7C834976 /* ViewerSurface.swift */; };
+		DBFE1A902F2350B2AA6A3239 /* ViewerOCR.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3AFCB51612B43B22A6FDB02 /* ViewerOCR.swift */; };
+		E349ABF9A588811114F66577 /* DevicesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE9623AAA62666FAAACAF68C /* DevicesView.swift */; };
+		E85D1A7045DDE71B092DCB56 /* Core.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64C4D4B174B5A93551B65896 /* Core.swift */; };
+		E95E46FBE53248233584ABD6 /* ViewerInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A488AEEAEB2851AA766CF51 /* ViewerInput.swift */; };
+		ED00D8686D77A0CF810878F0 /* Core.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64C4D4B174B5A93551B65896 /* Core.swift */; };
+		ED0102AA0000000000000002 /* LAN.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED0102AA0000000000000001 /* LAN.swift */; };
+		ED0102AA0000000000000003 /* LAN.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED0102AA0000000000000001 /* LAN.swift */; };
+		ED0103AA0000000000000002 /* LANPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED0103AA0000000000000001 /* LANPanel.swift */; };
+		ED0103AA0000000000000003 /* LANPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED0103AA0000000000000001 /* LANPanel.swift */; };
+		ED0104AA0000000000000004 /* LANHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED0104AA0000000000000001 /* LANHost.swift */; };
+		EEC0F0CB986C5C13E40510A7 /* icon.icns in Resources */ = {isa = PBXBuildFile; fileRef = C3904E246A84CA5DEE4F4560 /* icon.icns */; };
+		F1DB07B0470ED20440AB426F /* app-icon.png in Resources */ = {isa = PBXBuildFile; fileRef = 45E330CB1223F5B907CC2DE3 /* app-icon.png */; };
+		F2B2A493EC5F97393BA318F5 /* Core.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64C4D4B174B5A93551B65896 /* Core.swift */; };
+		F3DFDA4A00B51926C4C273BE /* Mesh.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0BA3CA316C22D6A33AB617 /* Mesh.swift */; };
+		FA44FDAB83766EF00FBB532C /* SteedDeskApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33044146F4EAFECBDC8E6B12 /* SteedDeskApp.swift */; };
+		FD46E397F7A758224F94591E /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3F1C7AC8D9AFCCB2BBC7C155 /* Foundation.framework */; };
+		FF05359C3EC656233C59821E /* LANHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED0104AA0000000000000001 /* LANHost.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		963EC7C92199E0FDC782030E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 28DEB4626B1B446E47C11929 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 1B0D0F0D3B488AFFAC3BDFC6;
+			remoteInfo = SteedDeskBroadcast;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		614564C98AF5FACD042C0B3A /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				08CA26347EB5E7910EE5D195 /* SteedDeskBroadcast.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		02C72B6D1A028CBEF966F5FE /* HostProtocol.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = HostProtocol.swift; sourceTree = "<group>"; };
+		04B593BFDA36B467C77DAFDE /* lib.rs */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = lib.rs; sourceTree = "<group>"; };
+		04D3CBF34943B89AF0B3434D /* build-rust.sh */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.script.sh; path = "build-rust.sh"; sourceTree = "<group>"; };
+		221A1BB029BD8168BC12D700 /* iOS.md */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = net.daringfireball.markdown; path = iOS.md; sourceTree = "<group>"; };
+		269513AA4259EA7460A2CB29 /* ViewerSocket.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ViewerSocket.swift; sourceTree = "<group>"; };
+		26D7E661E97952F97E785184 /* SteedDesk-Bridging-Header.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = "SteedDesk-Bridging-Header.h"; sourceTree = "<group>"; };
+		27B7AC5BD37DE94B0D6E79AB /* Cargo.lock */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = Cargo.lock; sourceTree = "<group>"; };
+		29296C8B2D0489211B8E05CC /* ScreenCapture.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ScreenCapture.swift; sourceTree = "<group>"; };
+		2B41C9FDA91144490163A09E /* HostCapture.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = HostCapture.swift; sourceTree = "<group>"; };
+		2C8F9F81236C71198B157F26 /* Mesh.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = Mesh.h; sourceTree = "<group>"; };
+		2D319B2EFCA288A9CAA857EE /* ViewerSession.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ViewerSession.swift; sourceTree = "<group>"; };
+		2E633782D3BBCE5BA7939029 /* Cargo.toml */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = Cargo.toml; sourceTree = "<group>"; };
+		31D29DEC9816CCB7FD28E61A /* Multicast.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = Multicast.entitlements; sourceTree = "<group>"; };
+		3244E6C6F726D57F7C834976 /* ViewerSurface.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ViewerSurface.swift; sourceTree = "<group>"; };
+		33044146F4EAFECBDC8E6B12 /* SteedDeskApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SteedDeskApp.swift; sourceTree = "<group>"; };
+		3DE79BD68E6E93D0D245FE6E /* stack.rs */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = stack.rs; sourceTree = "<group>"; };
+		3F1C7AC8D9AFCCB2BBC7C155 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
+		3FF25B4BB5E96F75776AD806 /* discovery.rs */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = discovery.rs; sourceTree = "<group>"; };
+		407BA021150154407D55AC56 /* tests.rs */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = tests.rs; sourceTree = "<group>"; };
+		439CD325A501C022F1F234A0 /* forward.rs */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = forward.rs; sourceTree = "<group>"; };
+		4422EC5DBE73D9DC031B9B52 /* HostServer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = HostServer.swift; sourceTree = "<group>"; };
+		458C461B55947829CD9FDFFF /* SteedDesk.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SteedDesk.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		45E330CB1223F5B907CC2DE3 /* app-icon.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; name = "app-icon.png"; path = "../windows/app/src/assets/app-icon.png"; sourceTree = SOURCE_ROOT; };
+		46C90C079BBA4B92B68F7B5A /* ClientTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ClientTests.swift; sourceTree = "<group>"; };
+		50590CB16AD6A58D616D8A82 /* HostTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = HostTests.swift; sourceTree = "<group>"; };
+		55BDA5C1473107385EB57AC3 /* HostEncoder.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = HostEncoder.swift; sourceTree = "<group>"; };
+		57A3F0CFF57AB356C9B2C6E0 /* ViewerTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ViewerTests.swift; sourceTree = "<group>"; };
+		598560E22F5AB220DD6CC75E /* StreamingTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StreamingTests.swift; sourceTree = "<group>"; };
+		5A488AEEAEB2851AA766CF51 /* ViewerInput.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ViewerInput.swift; sourceTree = "<group>"; };
+		5FA08DF5B02AE0040DA0BCDF /* BroadcastStateTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BroadcastStateTests.swift; sourceTree = "<group>"; };
+		60DC6B78E455BDE8C4C30AB4 /* PairingView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PairingView.swift; sourceTree = "<group>"; };
+		632CF7EA100C876A3AE40E19 /* SampleHandler.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SampleHandler.swift; sourceTree = "<group>"; };
+		64C4D4B174B5A93551B65896 /* Core.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Core.swift; sourceTree = "<group>"; };
+		65C18EF6AF64E169DBFB6481 /* Info-iOS.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = "Info-iOS.plist"; sourceTree = "<group>"; };
+		6A5E5D1AE4FDEB1384D89AAC /* ClipboardChannel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ClipboardChannel.swift; sourceTree = "<group>"; };
+		78859ED401423D88757D6FE7 /* MacHost.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MacHost.swift; sourceTree = "<group>"; };
+		7A55EA381522DE0A3B126F3E /* SteedDeskBroadcast.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = SteedDeskBroadcast.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		7BCA904EA3E85DA8B05AF233 /* ViewerTerminal.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ViewerTerminal.swift; sourceTree = "<group>"; };
+		7C0BA3CA316C22D6A33AB617 /* Mesh.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Mesh.swift; sourceTree = "<group>"; };
+		80BB9E0FE02BA960F89536E1 /* BroadcastState.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BroadcastState.swift; sourceTree = "<group>"; };
+		843FEF8D1F64801733F2F965 /* Cocoa.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Cocoa.framework; path = Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.0.sdk/System/Library/Frameworks/Cocoa.framework; sourceTree = DEVELOPER_DIR; };
+		8DB40D4F8AFA6EEB0A7B7808 /* ClipboardTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ClipboardTests.swift; sourceTree = "<group>"; };
+		92EE302C221C5698B4493070 /* README.md */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
+		93D810A652EA280DC52ED924 /* lib.rs */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = lib.rs; sourceTree = "<group>"; };
+		94C177B8E90FF4B21E18D765 /* Bridge.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = Bridge.h; sourceTree = "<group>"; };
+		967C521504457E967EA378CA /* SteedDesk.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SteedDesk.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		9CAD2DC395AE938DBA2F914C /* BroadcastVideoTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BroadcastVideoTests.swift; sourceTree = "<group>"; };
+		9D4B55611C91621A1509DB1B /* Assets.xcassets */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A28DB2021F4AB26A981F9F34 /* test.sh */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.script.sh; path = test.sh; sourceTree = "<group>"; };
+		A32480B689AD588309804EA3 /* tests.rs */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = tests.rs; sourceTree = "<group>"; };
+		B277B9DA2E9E96F9BE2CA2A4 /* Broadcast.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = Broadcast.entitlements; sourceTree = "<group>"; };
+		B3AFCB51612B43B22A6FDB02 /* ViewerOCR.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ViewerOCR.swift; sourceTree = "<group>"; };
+		B65A38F8FB388DD965151160 /* Cargo.toml */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = Cargo.toml; sourceTree = "<group>"; };
+		B65F537831AA50AC7317E204 /* HostInput.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = HostInput.swift; sourceTree = "<group>"; };
+		BE9623AAA62666FAAACAF68C /* DevicesView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DevicesView.swift; sourceTree = "<group>"; };
+		BF852B66BA0F3FE7E20B3EA7 /* Info-Broadcast.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = "Info-Broadcast.plist"; sourceTree = "<group>"; };
+		C31A4BE67EA7E2214908161F /* Keychain.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Keychain.swift; sourceTree = "<group>"; };
+		C331021C6CBB01A13E884316 /* RemoteViewer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RemoteViewer.swift; sourceTree = "<group>"; };
+		C3904E246A84CA5DEE4F4560 /* icon.icns */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.icns; name = icon.icns; path = "../windows/app/src-tauri/icons/icon.icns"; sourceTree = SOURCE_ROOT; };
+		C3A077B81BDB2D692B49A134 /* SharingView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SharingView.swift; sourceTree = "<group>"; };
+		C801761C96B018B7CA258A7D /* LoginView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LoginView.swift; sourceTree = "<group>"; };
+		CFEF0DB202928A7698EE885B /* macOS.md */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = net.daringfireball.markdown; path = macOS.md; sourceTree = "<group>"; };
+		D005A2FEC225F2CC170F308A /* BroadcastHost.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BroadcastHost.swift; sourceTree = "<group>"; };
+		D05CFE8317F588F6727CECF9 /* ViewerVideo.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ViewerVideo.swift; sourceTree = "<group>"; };
+		DE02815BAAC147BF0A14F32C /* ScreenSharingView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ScreenSharingView.swift; sourceTree = "<group>"; };
+		E0C89C9656B574F2F636850F /* Info-macOS.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = "Info-macOS.plist"; sourceTree = "<group>"; };
+		E56A6EE24383F0F7FCF10755 /* consent.rs */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; path = consent.rs; sourceTree = "<group>"; };
+		ECD28222AEE9CC2302A9EFAD /* run-macos.sh */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.script.sh; path = "run-macos.sh"; sourceTree = "<group>"; };
+		ED0102AA0000000000000001 /* LAN.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LAN.swift; sourceTree = "<group>"; };
+		ED0103AA0000000000000001 /* LANPanel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LANPanel.swift; sourceTree = "<group>"; };
+		ED0104AA0000000000000001 /* LANHost.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LANHost.swift; sourceTree = "<group>"; };
+		F3D347E23EA68A0AE9209DB0 /* ViewerClipboard.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ViewerClipboard.swift; sourceTree = "<group>"; };
+		FB5549646E77E4CA90817934 /* BroadcastVideo.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BroadcastVideo.swift; sourceTree = "<group>"; };
+		FB5DD2A145DB45920A86B802 /* install-macos.sh */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.script.sh; path = "install-macos.sh"; sourceTree = "<group>"; };
+		FF59D86CEE291F9958587B74 /* DeskStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DeskStore.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		2A40B36FA23F4A7C240E2CC4 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0163EAD8DEE885C8191B9D86 /* Foundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A00100916866560725DBA38E /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0EA61C6801F7FDCECFBB75BD /* Cocoa.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BBA0F7F69F98F5C886FD25ED /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FD46E397F7A758224F94591E /* Foundation.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		114C4B49692FCBA350EA83E0 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				58211E2B7C44DBC6A7E049D0 /* App */,
+				50A8DA22E4F2E6F3376F181E /* Services */,
+				EF7DE382C6249F981C8B303F /* Views */,
+				E3327A2019D1AF7AEDDB32BD /* Viewer */,
+				99112A9EE48795875174BBB1 /* Host */,
+				4317883FDAFFD123B3B9F794 /* Broadcast */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		18E76E72E5402BF7B3F5035A = {
+			isa = PBXGroup;
+			children = (
+				114C4B49692FCBA350EA83E0 /* Sources */,
+				D2EA27C76A78BFDAFB6FF774 /* Rust */,
+				3CCABBAD0B8015BA4D8703F8 /* Config */,
+				5EF4A7DB5477F5E5AF740FF5 /* Resources */,
+				D12B49B247E8CC363A663EA5 /* Tests */,
+				40C4B4F91CFA1D2AF0A8BD59 /* Scripts */,
+				1FE5251CB2C761A8450A40EE /* Docs */,
+				92EE302C221C5698B4493070 /* README.md */,
+				AB871C4C43A3BD6AB45C7C0A /* Frameworks */,
+				DECCD13094C99D490544DE92 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		1FE5251CB2C761A8450A40EE /* Docs */ = {
+			isa = PBXGroup;
+			children = (
+				221A1BB029BD8168BC12D700 /* iOS.md */,
+				CFEF0DB202928A7698EE885B /* macOS.md */,
+			);
+			path = Docs;
+			sourceTree = "<group>";
+		};
+		290250BB3498ADAC262D9FBB /* OS X */ = {
+			isa = PBXGroup;
+			children = (
+				843FEF8D1F64801733F2F965 /* Cocoa.framework */,
+			);
+			name = "OS X";
+			sourceTree = "<group>";
+		};
+		2A7FF89FBDE44E73E5636A99 /* src */ = {
+			isa = PBXGroup;
+			children = (
+				E56A6EE24383F0F7FCF10755 /* consent.rs */,
+				3FF25B4BB5E96F75776AD806 /* discovery.rs */,
+				93D810A652EA280DC52ED924 /* lib.rs */,
+				407BA021150154407D55AC56 /* tests.rs */,
+			);
+			path = src;
+			sourceTree = "<group>";
+		};
+		3CCABBAD0B8015BA4D8703F8 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				65C18EF6AF64E169DBFB6481 /* Info-iOS.plist */,
+				E0C89C9656B574F2F636850F /* Info-macOS.plist */,
+				31D29DEC9816CCB7FD28E61A /* Multicast.entitlements */,
+				B277B9DA2E9E96F9BE2CA2A4 /* Broadcast.entitlements */,
+				BF852B66BA0F3FE7E20B3EA7 /* Info-Broadcast.plist */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+		40C4B4F91CFA1D2AF0A8BD59 /* Scripts */ = {
+			isa = PBXGroup;
+			children = (
+				04D3CBF34943B89AF0B3434D /* build-rust.sh */,
+				FB5DD2A145DB45920A86B802 /* install-macos.sh */,
+				ECD28222AEE9CC2302A9EFAD /* run-macos.sh */,
+				A28DB2021F4AB26A981F9F34 /* test.sh */,
+			);
+			path = Scripts;
+			sourceTree = "<group>";
+		};
+		4317883FDAFFD123B3B9F794 /* Broadcast */ = {
+			isa = PBXGroup;
+			children = (
+				80BB9E0FE02BA960F89536E1 /* BroadcastState.swift */,
+				D005A2FEC225F2CC170F308A /* BroadcastHost.swift */,
+				FB5549646E77E4CA90817934 /* BroadcastVideo.swift */,
+				29296C8B2D0489211B8E05CC /* ScreenCapture.swift */,
+				DE02815BAAC147BF0A14F32C /* ScreenSharingView.swift */,
+				632CF7EA100C876A3AE40E19 /* SampleHandler.swift */,
+			);
+			name = Broadcast;
+			path = Broadcast;
+			sourceTree = "<group>";
+		};
+		50A8DA22E4F2E6F3376F181E /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				64C4D4B174B5A93551B65896 /* Core.swift */,
+				C31A4BE67EA7E2214908161F /* Keychain.swift */,
+				ED0102AA0000000000000001 /* LAN.swift */,
+				7C0BA3CA316C22D6A33AB617 /* Mesh.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		58211E2B7C44DBC6A7E049D0 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				33044146F4EAFECBDC8E6B12 /* SteedDeskApp.swift */,
+				FF59D86CEE291F9958587B74 /* DeskStore.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		5EF4A7DB5477F5E5AF740FF5 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				9D4B55611C91621A1509DB1B /* Assets.xcassets */,
+				45E330CB1223F5B907CC2DE3 /* app-icon.png */,
+				C3904E246A84CA5DEE4F4560 /* icon.icns */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		672DE7A835B41A30C6B7B398 /* Bridge */ = {
+			isa = PBXGroup;
+			children = (
+				94C177B8E90FF4B21E18D765 /* Bridge.h */,
+				B65A38F8FB388DD965151160 /* Cargo.toml */,
+				2A7FF89FBDE44E73E5636A99 /* src */,
+			);
+			path = Bridge;
+			sourceTree = "<group>";
+		};
+		905476E6031DA7723B9224EE /* Mesh */ = {
+			isa = PBXGroup;
+			children = (
+				2C8F9F81236C71198B157F26 /* Mesh.h */,
+				2E633782D3BBCE5BA7939029 /* Cargo.toml */,
+				27B7AC5BD37DE94B0D6E79AB /* Cargo.lock */,
+				C64504C68D9072475FC334A5 /* src */,
+			);
+			path = Mesh;
+			sourceTree = "<group>";
+		};
+		99112A9EE48795875174BBB1 /* Host */ = {
+			isa = PBXGroup;
+			children = (
+				2B41C9FDA91144490163A09E /* HostCapture.swift */,
+				55BDA5C1473107385EB57AC3 /* HostEncoder.swift */,
+				B65F537831AA50AC7317E204 /* HostInput.swift */,
+				02C72B6D1A028CBEF966F5FE /* HostProtocol.swift */,
+				4422EC5DBE73D9DC031B9B52 /* HostServer.swift */,
+				ED0104AA0000000000000001 /* LANHost.swift */,
+				78859ED401423D88757D6FE7 /* MacHost.swift */,
+			);
+			path = Host;
+			sourceTree = "<group>";
+		};
+		AB871C4C43A3BD6AB45C7C0A /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				290250BB3498ADAC262D9FBB /* OS X */,
+				F50F8C3BFD492DC4ABB2BA77 /* iOS */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		C64504C68D9072475FC334A5 /* src */ = {
+			isa = PBXGroup;
+			children = (
+				439CD325A501C022F1F234A0 /* forward.rs */,
+				04B593BFDA36B467C77DAFDE /* lib.rs */,
+				3DE79BD68E6E93D0D245FE6E /* stack.rs */,
+				A32480B689AD588309804EA3 /* tests.rs */,
+			);
+			path = src;
+			sourceTree = "<group>";
+		};
+		D12B49B247E8CC363A663EA5 /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				46C90C079BBA4B92B68F7B5A /* ClientTests.swift */,
+				8DB40D4F8AFA6EEB0A7B7808 /* ClipboardTests.swift */,
+				50590CB16AD6A58D616D8A82 /* HostTests.swift */,
+				598560E22F5AB220DD6CC75E /* StreamingTests.swift */,
+				57A3F0CFF57AB356C9B2C6E0 /* ViewerTests.swift */,
+				5FA08DF5B02AE0040DA0BCDF /* BroadcastStateTests.swift */,
+				9CAD2DC395AE938DBA2F914C /* BroadcastVideoTests.swift */,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
+		D2EA27C76A78BFDAFB6FF774 /* Rust */ = {
+			isa = PBXGroup;
+			children = (
+				672DE7A835B41A30C6B7B398 /* Bridge */,
+				905476E6031DA7723B9224EE /* Mesh */,
+				26D7E661E97952F97E785184 /* SteedDesk-Bridging-Header.h */,
+			);
+			path = Rust;
+			sourceTree = "<group>";
+		};
+		DECCD13094C99D490544DE92 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				967C521504457E967EA378CA /* SteedDesk.app */,
+				458C461B55947829CD9FDFFF /* SteedDesk.app */,
+				7A55EA381522DE0A3B126F3E /* SteedDeskBroadcast.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		E3327A2019D1AF7AEDDB32BD /* Viewer */ = {
+			isa = PBXGroup;
+			children = (
+				C331021C6CBB01A13E884316 /* RemoteViewer.swift */,
+				6A5E5D1AE4FDEB1384D89AAC /* ClipboardChannel.swift */,
+				F3D347E23EA68A0AE9209DB0 /* ViewerClipboard.swift */,
+				5A488AEEAEB2851AA766CF51 /* ViewerInput.swift */,
+				2D319B2EFCA288A9CAA857EE /* ViewerSession.swift */,
+				269513AA4259EA7460A2CB29 /* ViewerSocket.swift */,
+				3244E6C6F726D57F7C834976 /* ViewerSurface.swift */,
+				7BCA904EA3E85DA8B05AF233 /* ViewerTerminal.swift */,
+				D05CFE8317F588F6727CECF9 /* ViewerVideo.swift */,
+				B3AFCB51612B43B22A6FDB02 /* ViewerOCR.swift */,
+			);
+			path = Viewer;
+			sourceTree = "<group>";
+		};
+		EF7DE382C6249F981C8B303F /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				BE9623AAA62666FAAACAF68C /* DevicesView.swift */,
+				ED0103AA0000000000000001 /* LANPanel.swift */,
+				C801761C96B018B7CA258A7D /* LoginView.swift */,
+				60DC6B78E455BDE8C4C30AB4 /* PairingView.swift */,
+				C3A077B81BDB2D692B49A134 /* SharingView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		F50F8C3BFD492DC4ABB2BA77 /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				3F1C7AC8D9AFCCB2BBC7C155 /* Foundation.framework */,
+			);
+			name = iOS;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		1B0D0F0D3B488AFFAC3BDFC6 /* SteedDeskBroadcast */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C096587AF280B884A04C767E /* Build configuration list for PBXNativeTarget "SteedDeskBroadcast" */;
+			buildPhases = (
+				132F420C86D347F0B50E6333 /* 编译 Rust 核心和 EasyTier */,
+				4780D672626C95357A57E2DD /* Sources */,
+				BBA0F7F69F98F5C886FD25ED /* Frameworks */,
+				3E7E7D34F72DE6FFED6D7EA0 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = SteedDeskBroadcast;
+			productName = SteedDeskBroadcast;
+			productReference = 7A55EA381522DE0A3B126F3E /* SteedDeskBroadcast.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		578F2B0034BB0408F919449A /* SteedDesk macOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 40625822E5DA198DE69D32FC /* Build configuration list for PBXNativeTarget "SteedDesk macOS" */;
+			buildPhases = (
+				8C4B7C4364B62DC024F13D74 /* 编译 Rust 核心和 EasyTier */,
+				CE41E414711DFCF922D983CF /* Sources */,
+				A00100916866560725DBA38E /* Frameworks */,
+				032614F28E9B167E287F0E84 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "SteedDesk macOS";
+			productName = SteedDesk;
+			productReference = 967C521504457E967EA378CA /* SteedDesk.app */;
+			productType = "com.apple.product-type.application";
+		};
+		D45DCCB69479AE0FAFBC10B8 /* SteedDesk iOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B31F4BD0996BD51DDAC84EAC /* Build configuration list for PBXNativeTarget "SteedDesk iOS" */;
+			buildPhases = (
+				6FC446AA45F1D70672D4DCB5 /* 编译 Rust 核心和 EasyTier */,
+				9DBA550994DFD13CD91E268C /* Sources */,
+				2A40B36FA23F4A7C240E2CC4 /* Frameworks */,
+				EF3A38FA98484197EB341403 /* Resources */,
+				614564C98AF5FACD042C0B3A /* Embed App Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				71792ACADBE823C8903F6EA2 /* PBXTargetDependency */,
+			);
+			name = "SteedDesk iOS";
+			productName = SteedDesk;
+			productReference = 458C461B55947829CD9FDFFF /* SteedDesk.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		28DEB4626B1B446E47C11929 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = 1B738ECD2923CD7C176212AE /* Build configuration list for PBXProject "SteedDesk" */;
+			compatibilityVersion = "Xcode 3.2";
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				"zh-Hans",
+				en,
+				Base,
+			);
+			mainGroup = 18E76E72E5402BF7B3F5035A;
+			productRefGroup = DECCD13094C99D490544DE92 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				578F2B0034BB0408F919449A /* SteedDesk macOS */,
+				D45DCCB69479AE0FAFBC10B8 /* SteedDesk iOS */,
+				1B0D0F0D3B488AFFAC3BDFC6 /* SteedDeskBroadcast */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		032614F28E9B167E287F0E84 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F1DB07B0470ED20440AB426F /* app-icon.png in Resources */,
+				EEC0F0CB986C5C13E40510A7 /* icon.icns in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3E7E7D34F72DE6FFED6D7EA0 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		EF3A38FA98484197EB341403 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A5171FE2FF758B3C6E1157EA /* Assets.xcassets in Resources */,
+				2EFA3E6174BA06513BBB353D /* app-icon.png in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		132F420C86D347F0B50E6333 /* 编译 Rust 核心和 EasyTier */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "编译 Rust 核心和 EasyTier";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/libsteeddesk_mesh.a",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/Scripts/build-rust.sh\"";
+		};
+		6FC446AA45F1D70672D4DCB5 /* 编译 Rust 核心和 EasyTier */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "编译 Rust 核心和 EasyTier";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/libsteeddesk_mesh.a",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/Scripts/build-rust.sh\"";
+		};
+		8C4B7C4364B62DC024F13D74 /* 编译 Rust 核心和 EasyTier */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "编译 Rust 核心和 EasyTier";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/libsteeddesk_mesh.a",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/Scripts/build-rust.sh\"";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		4780D672626C95357A57E2DD /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5D15C960C92EBA29D36D41EA /* HostServer.swift in Sources */,
+				8A7265C6F50A22EA9AD1F1BD /* HostProtocol.swift in Sources */,
+				D3CD52D013278B6FFBC6E60A /* HostEncoder.swift in Sources */,
+				FF05359C3EC656233C59821E /* LANHost.swift in Sources */,
+				E85D1A7045DDE71B092DCB56 /* Core.swift in Sources */,
+				3131C16FA00E63FBE7A7AC72 /* Mesh.swift in Sources */,
+				4B3B8773E7B4BB58CD9758F7 /* LAN.swift in Sources */,
+				D94168F8CD07B562E9BEF67F /* ViewerSocket.swift in Sources */,
+				65E01218CFDF3A8E3F855652 /* BroadcastState.swift in Sources */,
+				7EFC276D37AC02DBEB9FD64C /* BroadcastHost.swift in Sources */,
+				56C013E210E459846D6A94E8 /* BroadcastVideo.swift in Sources */,
+				D47D0AF0E1D9C822C67092CF /* SampleHandler.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		9DBA550994DFD13CD91E268C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				ED00D8686D77A0CF810878F0 /* Core.swift in Sources */,
+				FA44FDAB83766EF00FBB532C /* SteedDeskApp.swift in Sources */,
+				4CD4ECFDEAD584203BBDEFAE /* DeskStore.swift in Sources */,
+				ED0102AA0000000000000002 /* LAN.swift in Sources */,
+				ED0103AA0000000000000002 /* LANPanel.swift in Sources */,
+				3F40C4E718CF8785F6267364 /* DevicesView.swift in Sources */,
+				8E63A990B36BA354DFAFF31A /* Keychain.swift in Sources */,
+				5A3C0395F42BBDC62AEB9EE2 /* LoginView.swift in Sources */,
+				98084078D617CA6AD722D39C /* PairingView.swift in Sources */,
+				4D42915ECEA92E20258B8E98 /* Mesh.swift in Sources */,
+				2D4B4FCF03D843DFC393E26D /* RemoteViewer.swift in Sources */,
+				B5D287B30F284872B1541207 /* ClipboardChannel.swift in Sources */,
+				247AFE1DD3B4AC1AA2639F50 /* ViewerClipboard.swift in Sources */,
+				E95E46FBE53248233584ABD6 /* ViewerInput.swift in Sources */,
+				5D5486042C60BC8B788F997A /* ViewerSession.swift in Sources */,
+				41F7B91AECF81D9B637A4500 /* ViewerSocket.swift in Sources */,
+				1D18644D051BDEE78AED63E0 /* ViewerSurface.swift in Sources */,
+				2FC17F543C998CCDB00F8202 /* ViewerTerminal.swift in Sources */,
+				72EBBA054D11F3F6BD4EB8B3 /* ViewerVideo.swift in Sources */,
+				DBFE1A902F2350B2AA6A3239 /* ViewerOCR.swift in Sources */,
+				B262050CC13D24E98696FD1F /* HostServer.swift in Sources */,
+				C17184BEF8827AF5E6A119B8 /* HostProtocol.swift in Sources */,
+				7231F5CC25BF57138BA3AD2A /* HostEncoder.swift in Sources */,
+				B79529ADA8A189ED9FFEE2E7 /* LANHost.swift in Sources */,
+				505934C16CE89A95A383FF00 /* BroadcastState.swift in Sources */,
+				68575AF8DCE304975369F0DF /* BroadcastHost.swift in Sources */,
+				4D2804B171E3B97EC17C7C52 /* BroadcastVideo.swift in Sources */,
+				B2F82B806D6D8FAC88104665 /* ScreenCapture.swift in Sources */,
+				BA1463D75409473067F891CA /* ScreenSharingView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CE41E414711DFCF922D983CF /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F2B2A493EC5F97393BA318F5 /* Core.swift in Sources */,
+				45B51BA9980145475C5C21D6 /* SteedDeskApp.swift in Sources */,
+				22E943A238A8BB7F599D2F5D /* DeskStore.swift in Sources */,
+				ED0102AA0000000000000003 /* LAN.swift in Sources */,
+				ED0103AA0000000000000003 /* LANPanel.swift in Sources */,
+				E349ABF9A588811114F66577 /* DevicesView.swift in Sources */,
+				AFAFEEE4AA65754631C84751 /* Keychain.swift in Sources */,
+				418D5FBC966CD98EE94ACB8E /* LoginView.swift in Sources */,
+				A8BBD485B6B77FFAFCCEBD1A /* PairingView.swift in Sources */,
+				F3DFDA4A00B51926C4C273BE /* Mesh.swift in Sources */,
+				D218D44233A91F6F877BA709 /* RemoteViewer.swift in Sources */,
+				8E42AD14ECB9EE8CCEBCDEE3 /* ViewerClipboard.swift in Sources */,
+				18759E5396FB87EFDE16A41B /* ViewerInput.swift in Sources */,
+				8C00DC3364531EBDE39A64B2 /* ViewerSession.swift in Sources */,
+				C5C69FAE63553E4CCFEF9DA9 /* ViewerSocket.swift in Sources */,
+				DBD9B3E31CDB5F813EE138E0 /* ViewerSurface.swift in Sources */,
+				694C6C1C005D3BBE3ECDC366 /* ViewerTerminal.swift in Sources */,
+				CD60084622087398A1FE7118 /* ViewerVideo.swift in Sources */,
+				6861D60FE93E50A837C04D74 /* HostCapture.swift in Sources */,
+				D25D8A1455D7CAD12D173FBD /* ClipboardChannel.swift in Sources */,
+				67FBEA41C80863316FDDC64B /* HostEncoder.swift in Sources */,
+				17876B288DEA8711E4F84885 /* HostInput.swift in Sources */,
+				08D817F7ADB2555135CB217A /* HostProtocol.swift in Sources */,
+				7213BB9E16B37FF3813119BD /* HostServer.swift in Sources */,
+				ED0104AA0000000000000004 /* LANHost.swift in Sources */,
+				3EB2305D0CC2B0CFADF198C6 /* MacHost.swift in Sources */,
+				0964FE509173E430B1F1E740 /* SharingView.swift in Sources */,
+				9A6CC2323CEB29045AEC55A2 /* ViewerOCR.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		71792ACADBE823C8903F6EA2 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = SteedDeskBroadcast;
+			target = 1B0D0F0D3B488AFFAC3BDFC6 /* SteedDeskBroadcast */;
+			targetProxy = 963EC7C92199E0FDC782030E /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		1DBDF5A8C0AFE0B6A9B80123 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 4;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 0.2.4;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		30E55C0644D47AE3A9B71E7E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = Config/Broadcast.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 259U7YT425;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/Info-iOS.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = SteedDesk;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"\"$(DERIVED_FILE_DIR)/libsteeddesk_mesh.a\"",
+					"-framework",
+					Security,
+					"-framework",
+					CoreFoundation,
+					"-framework",
+					SystemConfiguration,
+					"-liconv",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = men.xiaojiu.deskkite;
+				PRODUCT_NAME = SteedDesk;
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_OBJC_BRIDGING_HEADER = "Rust/SteedDesk-Bridging-Header.h";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		7BE8ECA5C71D866D7B3C5274 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = Config/Broadcast.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 259U7YT425;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/Info-iOS.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = SteedDesk;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"\"$(DERIVED_FILE_DIR)/libsteeddesk_mesh.a\"",
+					"-framework",
+					Security,
+					"-framework",
+					CoreFoundation,
+					"-framework",
+					SystemConfiguration,
+					"-liconv",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = men.xiaojiu.deskkite;
+				PRODUCT_NAME = SteedDesk;
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_OBJC_BRIDGING_HEADER = "Rust/SteedDesk-Bridging-Header.h";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		C20CBECD445D352C5B5B3C10 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 4;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 0.2.4;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		C99E076BAD1EA9AE10ED24FC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = Config/Broadcast.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 259U7YT425;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/Info-Broadcast.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "SteedDesk 屏幕共享";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"\"$(DERIVED_FILE_DIR)/libsteeddesk_mesh.a\"",
+					"-framework",
+					Security,
+					"-framework",
+					CoreFoundation,
+					"-framework",
+					SystemConfiguration,
+					"-liconv",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = men.xiaojiu.deskkite.broadcast;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_OBJC_BRIDGING_HEADER = "Rust/SteedDesk-Bridging-Header.h";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		CA1C0BC2C26BFF23DE63762A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEVELOPMENT_TEAM = 259U7YT425;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/Info-macOS.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = SteedDesk;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSHumanReadableCopyright = SteedDesk;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"\"$(DERIVED_FILE_DIR)/libsteeddesk_mesh.a\"",
+					"-framework",
+					Security,
+					"-framework",
+					CoreFoundation,
+					"-framework",
+					SystemConfiguration,
+					"-liconv",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = men.xiaojiu.deskkite;
+				PRODUCT_NAME = SteedDesk;
+				SDKROOT = macosx;
+				SWIFT_OBJC_BRIDGING_HEADER = "Rust/SteedDesk-Bridging-Header.h";
+			};
+			name = Debug;
+		};
+		E7C39FE501F1B8447D25D747 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEVELOPMENT_TEAM = 259U7YT425;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/Info-macOS.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = SteedDesk;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSHumanReadableCopyright = SteedDesk;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"\"$(DERIVED_FILE_DIR)/libsteeddesk_mesh.a\"",
+					"-framework",
+					Security,
+					"-framework",
+					CoreFoundation,
+					"-framework",
+					SystemConfiguration,
+					"-liconv",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = men.xiaojiu.deskkite;
+				PRODUCT_NAME = SteedDesk;
+				SDKROOT = macosx;
+				SWIFT_OBJC_BRIDGING_HEADER = "Rust/SteedDesk-Bridging-Header.h";
+			};
+			name = Release;
+		};
+		F0D2B2F1E6552E2872E8AFC8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = Config/Broadcast.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 259U7YT425;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/Info-Broadcast.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "SteedDesk 屏幕共享";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"\"$(DERIVED_FILE_DIR)/libsteeddesk_mesh.a\"",
+					"-framework",
+					Security,
+					"-framework",
+					CoreFoundation,
+					"-framework",
+					SystemConfiguration,
+					"-liconv",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = men.xiaojiu.deskkite.broadcast;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_OBJC_BRIDGING_HEADER = "Rust/SteedDesk-Bridging-Header.h";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		1B738ECD2923CD7C176212AE /* Build configuration list for PBXProject "SteedDesk" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C20CBECD445D352C5B5B3C10 /* Debug */,
+				1DBDF5A8C0AFE0B6A9B80123 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		40625822E5DA198DE69D32FC /* Build configuration list for PBXNativeTarget "SteedDesk macOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E7C39FE501F1B8447D25D747 /* Release */,
+				CA1C0BC2C26BFF23DE63762A /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B31F4BD0996BD51DDAC84EAC /* Build configuration list for PBXNativeTarget "SteedDesk iOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7BE8ECA5C71D866D7B3C5274 /* Release */,
+				30E55C0644D47AE3A9B71E7E /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C096587AF280B884A04C767E /* Build configuration list for PBXNativeTarget "SteedDeskBroadcast" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F0D2B2F1E6552E2872E8AFC8 /* Release */,
+				C99E076BAD1EA9AE10ED24FC /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 28DEB4626B1B446E47C11929 /* Project object */;
+}

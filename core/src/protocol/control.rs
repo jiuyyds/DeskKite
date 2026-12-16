@@ -81,6 +81,8 @@ pub struct HelloPayload {
     pub encoder: String,
     pub codec: String,
     pub codec_family: VideoCodec,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_text_input: bool,
 }
 
 pub fn clamp_fps(fps: u32) -> u32 {
@@ -194,12 +196,17 @@ mod tests {
             encoder: "MFT".into(),
             codec: "avc1.4D0028".into(),
             codec_family: VideoCodec::H264,
+            supports_text_input: false,
         });
         assert_eq!(serde_json::to_value(&hello).unwrap(), json);
         assert_eq!(
-            serde_json::from_value::<ServerMessage>(json).unwrap(),
+            serde_json::from_value::<ServerMessage>(json.clone()).unwrap(),
             hello
         );
+        let mut upgraded = json;
+        upgraded["supports_text_input"] = json!(true);
+        let message: ServerMessage = serde_json::from_value(upgraded.clone()).unwrap();
+        assert_eq!(serde_json::to_value(message).unwrap(), upgraded);
     }
 
     #[test]

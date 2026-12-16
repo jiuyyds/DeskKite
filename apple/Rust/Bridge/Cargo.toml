@@ -1,0 +1,19 @@
+[package]
+name = "steeddesk-apple"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+freedesk-core.workspace = true
+libc = "0.2"
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt", "time", "net"] }
+
+[dev-dependencies]
+tokio.workspace = true

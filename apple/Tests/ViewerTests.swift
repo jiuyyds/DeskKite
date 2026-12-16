@@ -2,7 +2,7 @@ import VideoToolbox
 import Foundation
 import AppKit
 
-// xcrun swiftc apple/Viewer/*.swift apple/Tests/ViewerTests.swift -o /tmp/ViewerTests && /tmp/ViewerTests
+// xcrun swiftc apple/Sources/Viewer/*.swift apple/Tests/ViewerTests.swift -o /tmp/ViewerTests && /tmp/ViewerTests
 @main
 struct ViewerTests {
     @MainActor
@@ -10,8 +10,13 @@ struct ViewerTests {
         try await video()
         try await recognition()
         input()
+        textInput()
         commandShortcuts()
         channels()
+        lanChannels()
+        lanQuality()
+        viewOnly()
+        mobileSharing()
         print("Viewer tests passed")
     }
 
@@ -94,6 +99,22 @@ struct ViewerTests {
         #endif
     }
 
+    static func textInput() {
+        let keyboard = ViewerKeyboard()
+        let prefix = String(repeating: "中", count: 341)
+        precondition(keyboard.textPackets(prefix + "🪁\t好") == [
+            Data([0x16]) + Data(prefix.utf8), Data([0x16]) + Data("🪁".utf8),
+            Data([0x13, 9, 0, 1, 0]), Data([0x13, 9, 0, 0, 0]),
+            Data([0x16]) + Data("好".utf8)
+        ])
+        precondition(keyboard.textPackets("a\u{0}b") == nil)
+        precondition(keyboard.textPackets("a\u{7f}") == nil)
+        precondition(keyboard.textPackets("") == [])
+        precondition(!ViewerFeatures([:]).textInput)
+        precondition(ViewerFeatures(["supports_text_input": true]).textInput)
+        precondition(!ViewerFeatures(["supports_text_input": true], viewOnly: true).textInput)
+    }
+
     static func commandShortcuts() {
         let windows = ViewerFeatures(["encoder": "Media Foundation"])
         let mac = ViewerFeatures(["platform": "macos"])
@@ -164,5 +185,94 @@ struct ViewerTests {
         precondition(manual["fps"] as? Int == 30 && manual["bitrate_kbps"] as? Int == 1200)
         precondition(ClipboardChannel.hash("text", Data("abc".utf8)) ==
             "4ca8ae4f353a7a779caa4e3f1e0b0c86d1c79fda8d9ef05999e6f7dc071e76d7")
+    }
+
+    static func lanChannels() {
+        for host in ["192.168.1.3", "10.0.0.7", "172.16.0.1", "172.31.255.1"] {
+            let base = "ws://\(host):48191"
+            let stream = URL(string: base + "/stream?secret=a%2Bb%26x&route=lan&rtt_ms=1.25&controller=Desktop")!
+            guard let endpoint = ViewerEndpoint(stream) else { preconditionFailure("Rejected LAN peer \(host)") }
+            precondition(endpoint.isLAN && endpoint.measuredRTT == 1.25)
+            precondition(endpoint.url(.stream) == stream)
+            precondition(endpoint.url(.clipboard).absoluteString == base + "/clipboard?secret=a%2Bb%26x")
+            precondition(endpoint.url(.terminal).absoluteString == base + "/terminal?secret=a%2Bb%26x")
+        }
+        for host in ["10.144.1.2", "172.15.1.3", "172.32.1.3", "169.254.0.1", "100.64.1.2", "8.8.8.8",
+                     "127.0.0.2", "192.168.1.3.example.com", "192.168.01.3", "192.168.1.256", "10.2",
+                     "192%2E168.1.3", "[::ffff:192.168.1.3]", "somebody@192.168.0.1"] {
+            precondition(ViewerEndpoint(URL(string: "ws://\(host):48191/stream?secret=x&route=lan")!) == nil, host)
+        }
+        for query in ["secret=x", "secret=x&route=p2p", "secret=x&route=relay", "secret=x&route=lan&route=relay",
+                      "route=lan", "route=lan&secret=", "route=lan&secret=x&%73ecret=y", "secret=x&route=lan#test"] {
+            precondition(ViewerEndpoint(URL(string: "ws://192.168.0.2:48191/stream?\(query)")!) == nil, query)
+        }
+        for route in ["p2p", "relay"] {
+            let peer = ViewerEndpoint(URL(string: "ws://127.0.0.1:1111/stream?secret=x&route=\(route)&rtt_ms=NaN")!)
+            precondition(peer?.isLAN == false && peer?.measuredRTT == nil)
+        }
+    }
+
+    static func lanQuality() {
+        let base = "ws://192.168.2.3:48191/stream?secret=x&route=lan"
+        var config = ViewerConfig(URL(string: base)!)
+        precondition(config.message["auto_abr"] as? Bool == true && config.message["fps"] as? Int == 60)
+        precondition(config.message["bitrate_kbps"] as? Int == 35_000)
+        let manual = ViewerConfig(URL(string: base + "&bitrate=35000&fps=60&abr=0")!)
+        precondition(manual.message["bitrate_kbps"] as? Int == 35_000)
+        precondition(manual.message["auto_abr"] as? Bool == false)
+        config = ViewerConfig(URL(string: base + "&bitrate=6000&abr=1")!)
+        config.resolution = CGSize(width: 1280, height: 720)
+        config.quality = manual.quality
+        precondition(config.message["max_width"] as? Int == 0 && config.message["max_height"] as? Int == 0)
+        precondition(config.message["fps"] as? Int == 60 && config.message["bitrate_kbps"] as? Int == 35_000)
+        config.quality = .automatic
+        precondition(config.message["auto_abr"] as? Bool == true && config.message["bitrate_kbps"] as? Int == 6000)
+    }
+
+    @MainActor
+    static func mobileSharing() {
+        let stream = URL(string: "ws://127.0.0.1:48191/stream?secret=x&route=p2p")!
+        let viewer = ViewerSession(url: stream)
+        viewer.layoutVideo(in: CGRect(x: 10, y: 30, width: 640, height: 360))
+        viewer.receiveControl(#"{"type":"hello","platform":"ios","orientation":6,"clipboard_enabled":true}"#)
+        precondition(viewer.layer.bounds.size == CGSize(width: 360, height: 640))
+        precondition(viewer.layer.position == CGPoint(x: 330, y: 210))
+        precondition(viewer.layer.affineTransform().b == 1)
+        precondition(viewer.connected && viewer.viewOnly && !viewer.canControl, "iOS must be read-only")
+        precondition(!viewer.clipboard.waiting && !viewer.clipboard.active)
+        precondition(ViewerSocket(viewer.endpoint!, .clipboard) == nil)
+        viewer.receiveControl(#"{"type":"hello","view_only":false,"supports_terminal":true,"supports_text_input":true}"#)
+        precondition(!viewer.canControl && !viewer.features.terminal && !viewer.features.textInput)
+        viewer.stop()
+        let generic = ViewerSession(url: stream)
+        generic.receiveControl(#"{"type":"hello","view_only":true}"#)
+        precondition(generic.viewOnly && !generic.canControl)
+        generic.stop()
+    }
+
+    @MainActor
+    static func viewOnly() {
+        let stream = URL(string: "ws://192.168.2.3:48191/stream?secret=x&route=lan&view_only=1&rtt_ms=1.25")!
+        let viewer = ViewerSession(url: stream)
+        precondition(viewer.endpoint?.viewOnly == true)
+        precondition(!viewer.features.terminal && !viewer.features.privacyScreen)
+        precondition(viewer.rtt == 1.25)
+        viewer.receiveControl(#"{"type":"hello","supports_terminal":true,"supports_privacy_screen":true,"clipboard_enabled":true}"#)
+        precondition(viewer.connected && !viewer.features.terminal && !viewer.features.privacyScreen)
+        precondition(!viewer.clipboard.waiting && !viewer.clipboard.active)
+        precondition(ViewerSocket(viewer.endpoint!, .terminal) == nil && ViewerSocket(viewer.endpoint!, .clipboard) == nil)
+        let key = ViewerKey(vk: 67)
+        viewer.key(key, down: true)
+        precondition(!viewer.isDown(key))
+        viewer.macDown(key, flags: [], equivalent: false)
+        precondition(!viewer.isDown(key))
+        viewer.typeText("文字")
+        viewer.receiveControl(#"{"type":"privacy_screen_state","active":true}"#)
+        precondition(!viewer.privacy)
+        precondition(viewer.notice == nil)
+        viewer.receiveControl(#"{"type":"telemetry","rtt_ms":2}"#)
+        precondition(viewer.rtt == 2)
+        viewer.stop()
+        precondition(viewer.rtt == 1.25)
     }
 }

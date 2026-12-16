@@ -864,6 +864,9 @@ async fn start_remote_control(
         None => {
             let active = state.active_pairing.read().await;
             if let Some(ref p) = *active {
+                if expected_device_id.is_some() && expected_pairing_code.is_none() {
+                    return Err("请先结束临时协助，再连接同账号设备".to_string());
+                }
                 p.mesh_network_secret.clone()
             } else {
                 drop(active);
@@ -939,15 +942,8 @@ async fn start_remote_control(
                     return Err("不能远程控制当前本机设备".to_string());
                 }
             }
-            if let Some(ref exp_id) = expected_device_id {
-                if let Some(p) = status.lan_peers.iter().find(|p| &p.device_id == exp_id) {
-                    if !status.lan_ips.iter().any(|local| local.trim() == p.lan_ip.trim())
-                        && !merged_lan_ips.contains(&p.lan_ip)
-                    {
-                        merged_lan_ips.insert(0, p.lan_ip.clone());
-                    }
-                }
-            }
+            // Account cards already supply their filtered addresses. An approved
+            // request must stay on the exact IP that returned its one-time key.
             if let Some(ref code) = expected_pairing_code {
                 let tag = compute_pairing_tag(code);
                 if let Some(p) = status

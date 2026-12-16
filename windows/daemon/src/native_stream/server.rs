@@ -775,6 +775,7 @@ fn send_hello(
         encoder: encoder.encoder_name().to_string(),
         codec: encoder.codec_string().to_string(),
         codec_family: encoder.codec(),
+        supports_text_input: true,
     });
     if blocking {
         tx.blocking_send(OutboundMsg::Text(hello)).is_ok()

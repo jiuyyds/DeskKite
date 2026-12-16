@@ -34,8 +34,7 @@ dist/
 DerivedData/
 xcuserdata/
 .build/
-/mac/build/
-/ios/build/
+/apple/build/
 *.xcarchive/
 *.xcresult/
 *.ipa

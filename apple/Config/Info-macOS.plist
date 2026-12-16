@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>用于发现同一局域网内的 Windows 和 Mac 设备，并直接传输远程桌面和剪贴板内容。</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+    <key>CFBundleIconFile</key>
+    <string>icon.icns</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>开启远程共享后，将主屏幕画面传给已验证的设备。</string>
+</dict>
+</plist>

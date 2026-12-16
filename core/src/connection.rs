@@ -150,7 +150,15 @@ async fn probe_single_lan_candidate(
     else {
         return LanProbeOutcome::Unreachable;
     };
-    if !ping_res.status().is_success() {
+    // A private IP may be reused by an unrelated HTTP service on this subnet.
+    // Require the gateway ping format before sending any credentials.
+    #[derive(Deserialize)]
+    struct Ping {
+        ok: bool,
+    }
+    if !ping_res.status().is_success()
+        || !matches!(ping_res.json::<Ping>().await, Ok(Ping { ok: true }))
+    {
         return LanProbeOutcome::Unreachable;
     }
     let rtt_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
@@ -170,18 +178,15 @@ async fn probe_single_lan_candidate(
         return LanProbeOutcome::Unreachable;
     };
 
-    if let (Some(exp), Some(got)) = (expected_device_id.as_deref(), caps.device_id.as_deref()) {
-        if !exp.is_empty() && !got.is_empty() && exp != got {
-            return LanProbeOutcome::Unreachable;
-        }
-    }
-    if let (Some(exp_tag), Some(got_tag)) = (
-        expected_pairing_tag.as_deref(),
-        caps.pairing_code_tag.as_deref(),
-    ) {
-        if !exp_tag.is_empty() && !got_tag.is_empty() && exp_tag != got_tag {
-            return LanProbeOutcome::Unreachable;
-        }
+    if expected_device_id
+        .as_deref()
+        .is_some_and(|id| !id.is_empty() && caps.device_id.as_deref() != Some(id))
+        || expected_pairing_tag
+            .as_deref()
+            .is_some_and(|tag| caps.pairing_code_tag.as_deref() != Some(tag))
+        || caps.stream_port == 0
+    {
+        return LanProbeOutcome::Unreachable;
     }
 
     if let Err(reason) = caps.check_available() {
@@ -212,17 +217,21 @@ async fn join_all_futures<T>(
         }
     })
     .await;
-    results.into_iter().map(|r| r.expect("all futures completed")).collect()
+    results
+        .into_iter()
+        .map(|r| r.expect("all futures completed"))
+        .collect()
 }
 
-pub async fn prepare_native_stream_with_candidates(
-    candidates: ConnectCandidates,
-    target_name: String,
-    mesh_secret: String,
-    quality_mode: String,
+/// Try physical LAN only. A missing route lets the caller use its own mesh
+/// transport (Apple forwards via loopback). An explicit refusal is final.
+pub async fn prepare_lan_stream(
+    candidates: &ConnectCandidates,
+    target_name: &str,
+    mesh_secret: &str,
+    quality_mode: &str,
     force_virtual_display: bool,
-    peers: &[MeshPeerStatus],
-) -> Result<StreamConnectResult, String> {
+) -> Result<Option<StreamConnectResult>, String> {
     let port = candidates.gateway_port.unwrap_or_else(gateway_port);
     let lan_list = filter_lan_candidates(&candidates.lan_ips);
     let expected_pairing_tag = candidates
@@ -233,21 +242,20 @@ pub async fn prepare_native_stream_with_candidates(
         .map(compute_pairing_tag);
 
     if !lan_list.is_empty() {
-        let mut futs: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = LanProbeOutcome> + Send>>> =
-            lan_list
-                .into_iter()
-                .map(|ip| {
-                    let secret = mesh_secret.clone();
-                    let exp_dev = candidates.expected_device_id.clone();
-                    let exp_tag = expected_pairing_tag.clone();
-                    Box::pin(probe_single_lan_candidate(
-                        ip, port, secret, exp_dev, exp_tag,
-                    ))
-                        as std::pin::Pin<
-                            Box<dyn std::future::Future<Output = LanProbeOutcome> + Send>,
-                        >
-                })
-                .collect();
+        let mut futs: Vec<
+            std::pin::Pin<Box<dyn std::future::Future<Output = LanProbeOutcome> + Send>>,
+        > = lan_list
+            .into_iter()
+            .map(|ip| {
+                let secret = mesh_secret.to_owned();
+                let exp_dev = candidates.expected_device_id.clone();
+                let exp_tag = expected_pairing_tag.clone();
+                Box::pin(probe_single_lan_candidate(
+                    ip, port, secret, exp_dev, exp_tag,
+                ))
+                    as std::pin::Pin<Box<dyn std::future::Future<Output = LanProbeOutcome> + Send>>
+            })
+            .collect();
 
         let outcomes = join_all_futures(&mut futs).await;
 
@@ -275,20 +283,24 @@ pub async fn prepare_native_stream_with_candidates(
         }
 
         if let Some((chosen_ip, _ping_rtt, caps)) = best {
-            let probe = probe_remote_bandwidth_with_size(&chosen_ip, port, 2 * 1024 * 1024).await?;
+            let Ok(probe) =
+                probe_remote_bandwidth_with_size(&chosen_ip, port, 2 * 1024 * 1024).await
+            else {
+                return Ok(None);
+            };
             let sample = NetworkSample {
                 is_p2p: true,
                 throughput_mbps: probe.throughput_mbps,
                 rtt_ms: probe.rtt_ms,
                 packet_loss_pct: 0.0,
             };
-            let tier = select_tier_for_route(&quality_mode, sample, RouteKind::Lan);
+            let tier = select_tier_for_route(quality_mode, sample, RouteKind::Lan);
             let used_virtual_display = force_virtual_display || caps.used_virtual_display;
-            return Ok(StreamConnectResult {
+            return Ok(Some(StreamConnectResult {
                 target_ip: chosen_ip,
                 stream_port: caps.stream_port,
-                mesh_secret,
-                target_name,
+                mesh_secret: mesh_secret.to_owned(),
+                target_name: target_name.to_owned(),
                 app_name: if used_virtual_display {
                     "Desktop-Virtual".to_string()
                 } else {
@@ -300,7 +312,7 @@ pub async fn prepare_native_stream_with_candidates(
                 is_p2p: true,
                 route: RouteKind::Lan,
                 used_virtual_display,
-            });
+            }));
         }
 
         if let Some(reason) = host_rejected {
@@ -308,6 +320,29 @@ pub async fn prepare_native_stream_with_candidates(
         }
     }
 
+    Ok(None)
+}
+
+pub async fn prepare_native_stream_with_candidates(
+    candidates: ConnectCandidates,
+    target_name: String,
+    mesh_secret: String,
+    quality_mode: String,
+    force_virtual_display: bool,
+    peers: &[MeshPeerStatus],
+) -> Result<StreamConnectResult, String> {
+    if let Some(plan) = prepare_lan_stream(
+        &candidates,
+        &target_name,
+        &mesh_secret,
+        &quality_mode,
+        force_virtual_display,
+    )
+    .await?
+    {
+        return Ok(plan);
+    }
+    let port = candidates.gateway_port.unwrap_or_else(gateway_port);
     let target_ip = candidates
         .virtual_ip
         .filter(|s| !s.trim().is_empty())
@@ -399,6 +434,33 @@ pub async fn probe_remote_bandwidth_with_size(
     port: u16,
     burst_bytes: usize,
 ) -> Result<ProbeMetrics, String> {
+    let (client, rtt_ms) = probe_latency(target_ip, port).await?;
+    let throughput_mbps = probe_throughput(&client, target_ip, port, burst_bytes).await?;
+    Ok(ProbeMetrics {
+        rtt_ms,
+        throughput_mbps,
+    })
+}
+
+/// On a forwarded mesh route, a failed upload only limits the initial auto
+/// quality. The gateway must still answer pings and authenticate the viewer.
+pub async fn probe_mesh_bandwidth(
+    target_ip: &str,
+    port: u16,
+    direct: bool,
+) -> Result<ProbeMetrics, String> {
+    let (client, rtt_ms) = probe_latency(target_ip, port).await?;
+    let burst_bytes = if direct { 1024 * 1024 } else { 256 * 1024 };
+    let throughput_mbps = probe_throughput(&client, target_ip, port, burst_bytes)
+        .await
+        .unwrap_or(0.0);
+    Ok(ProbeMetrics {
+        rtt_ms,
+        throughput_mbps,
+    })
+}
+
+async fn probe_latency(target_ip: &str, port: u16) -> Result<(reqwest::Client, f64), String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -420,18 +482,29 @@ pub async fn probe_remote_bandwidth_with_size(
         total_rtt += t0.elapsed().as_secs_f64() * 1000.0;
     }
     let rtt_ms = (total_rtt / 3.0 * 100.0).round() / 100.0;
+    Ok((client, rtt_ms))
+}
 
-    let payload = vec![b'a'; burst_bytes.clamp(256 * 1024, 3 * 1024 * 1024)];
+async fn probe_throughput(
+    client: &reqwest::Client,
+    target_ip: &str,
+    port: u16,
+    burst_bytes: usize,
+) -> Result<f64, String> {
+    let bytes = burst_bytes.clamp(256 * 1024, 3 * 1024 * 1024);
+    let payload = vec![b'a'; bytes];
     let t0 = Instant::now();
     let res = client
         .post(format!("http://{target_ip}:{port}/probe/burst"))
-        .body(payload.clone())
+        .body(payload)
         .send()
         .await
         .map_err(|e| format!("带宽测速失败: {e}"))?;
+    if !res.status().is_success() {
+        return Err(format!("带宽测速失败: HTTP {}", res.status()));
+    }
     let elapsed_sec = t0.elapsed().as_secs_f64().max(0.001);
-    let local_mbps =
-        ((payload.len() as f64) * 8.0 / elapsed_sec / 1_000_000.0 * 100.0).round() / 100.0;
+    let local_mbps = (bytes as f64 * 8.0 / elapsed_sec / 1_000_000.0 * 100.0).round() / 100.0;
 
     let server_mbps = if let Ok(v) = res.json::<serde_json::Value>().await {
         v.get("throughput_mbps").and_then(|x| x.as_f64())
@@ -445,10 +518,7 @@ pub async fn probe_remote_bandwidth_with_size(
         Some(s) if s > 0.0 => s.max(local_mbps).min((local_mbps * 4.0).max(500.0)),
         _ => local_mbps,
     };
-    Ok(ProbeMetrics {
-        rtt_ms,
-        throughput_mbps,
-    })
+    Ok(throughput_mbps)
 }
 
 pub async fn fetch_host_capabilities(
@@ -499,6 +569,7 @@ pub async fn request_lan_control(
 ) -> Result<LanRequestSubmitResult, String> {
     let client = reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(4))
         .build()
         .map_err(|e| e.to_string())?;
@@ -530,6 +601,7 @@ pub async fn poll_lan_control(
 ) -> Result<LanConsentStatus, String> {
     let client = reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(4))
         .build()
         .map_err(|e| e.to_string())?;
@@ -558,6 +630,7 @@ pub async fn cancel_lan_control(
 ) -> Result<(), String> {
     let client = reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(3))
         .build()
         .map_err(|e| e.to_string())?;
@@ -580,6 +653,16 @@ mod tests {
         secret: &'static str,
         allow_remote: bool,
         pairing_code_tag: Option<String>,
+    ) -> u16 {
+        spawn_gateway_with_burst(device_id, secret, allow_remote, pairing_code_tag, true).await
+    }
+
+    async fn spawn_gateway_with_burst(
+        device_id: &'static str,
+        secret: &'static str,
+        allow_remote: bool,
+        pairing_code_tag: Option<String>,
+        burst_ok: bool,
     ) -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -618,6 +701,12 @@ mod tests {
                     let body = if req_line.starts_with("GET /probe/ping ") {
                         r#"{"ok":true}"#.to_string()
                     } else if req_line.starts_with("POST /probe/burst ") {
+                        if !burst_ok {
+                            let _ = socket
+                                .write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                            return;
+                        }
                         r#"{"ok":true,"throughput_mbps":500.0}"#.to_string()
                     } else if req_line.starts_with("GET /host/capabilities ") {
                         if got_secret != secret {
@@ -653,6 +742,19 @@ mod tests {
             }
         });
         port
+    }
+
+    #[tokio::test]
+    async fn failed_bandwidth_test_leaves_mesh_fallback_available() {
+        let port = spawn_gateway_with_burst("pc", "key", true, None, false).await;
+        let candidates = ConnectCandidates {
+            lan_ips: vec!["127.0.0.1".into()],
+            expected_device_id: Some("pc".into()),
+            gateway_port: Some(port),
+            ..Default::default()
+        };
+        let lan = prepare_lan_stream(&candidates, "PC", "key", "auto", false).await;
+        assert!(matches!(lan, Ok(None)));
     }
 
     #[tokio::test]
@@ -724,6 +826,29 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.contains("允许本机被远程控制"));
+    }
+
+    #[tokio::test]
+    async fn lan_probe_requires_the_expected_identity_even_if_host_omits_it() {
+        let port = spawn_mock_gateway("", "secret", true, None).await;
+        for (device, code) in [(Some("pc".into()), None), (None, Some("ABC234".into()))] {
+            let result = prepare_native_stream_with_candidates(
+                ConnectCandidates {
+                    lan_ips: vec!["127.0.0.1".into()],
+                    expected_device_id: device,
+                    expected_pairing_code: code,
+                    gateway_port: Some(port),
+                    ..Default::default()
+                },
+                "PC".into(),
+                "secret".into(),
+                "auto".into(),
+                false,
+                &[],
+            )
+            .await;
+            assert!(result.is_err(), "unidentified LAN host selected");
+        }
     }
 
     #[tokio::test]
