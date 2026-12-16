@@ -470,7 +470,7 @@ fn convert_chunk_to_stereo_48k_i16(
     }
 }
 
-pub async fn run_audio_session<S: AsyncRead + AsyncWrite + Unpin>(
+pub async fn run_audio_session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     ws_stream: WebSocketStream<S>,
     query_map: &HashMap<String, String>,
     stop_flag: Arc<AtomicBool>,
