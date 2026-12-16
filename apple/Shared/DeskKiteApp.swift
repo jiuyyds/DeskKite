@@ -5,16 +5,19 @@ struct DeskKiteApp: App {
     @StateObject private var store = DeskStore()
     #if os(macOS)
     @NSApplicationDelegateAdaptor(MacDelegate.self) private var delegate
+    @StateObject private var permissions = HostPermissionState()
     #endif
 
     var body: some Scene {
         #if os(macOS)
         Window("SteedDesk", id: "main") {
-            DeskRoot().environmentObject(store).frame(minWidth: 700, minHeight: 510)
+            DeskRoot().environmentObject(store).environmentObject(permissions)
+                .frame(minWidth: 700, minHeight: 510)
         }
         .defaultSize(width: 1020, height: 680)
         Settings {
             HostPermissionSettings()
+                .environmentObject(permissions)
                 .padding(20)
                 .frame(width: 460)
                 .fixedSize(horizontal: false, vertical: true)

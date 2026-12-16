@@ -7,6 +7,8 @@ import VideoToolbox
 struct HostTests {
     @MainActor static func main() async throws {
         launchPermissions()
+        permissionStatus()
+        restartPrompts()
         try framing()
         try inputAndOptions()
         try cursorVisibility()
@@ -17,18 +19,84 @@ struct HostTests {
         print("macOS host tests passed")
     }
 
+    @MainActor static func permissionStatus() {
+        let state = HostPermissionState()
+        var trusted = false
+        var canPost = false
+        var checks: [HostPermission] = []
+        func refresh() {
+            checks.removeAll()
+            state.refresh(isGranted: { permission in
+                checks.append(permission)
+                return permission == .screen || canPost
+            }, isTrusted: { trusted })
+        }
+        refresh()
+        precondition(state.statuses[.input] == .denied && state.statuses[.screen] == .granted)
+        trusted = true
+        refresh()
+        precondition(checks == [.input] && state.statuses[.input] == .pending && state.needsRefresh)
+        canPost = true
+        refresh()
+        precondition(checks == [.input] && state.statuses[.input] == .granted && !state.needsRefresh)
+        // Reopening the page in this launch must not query either permission again.
+        refresh()
+        precondition(checks.isEmpty)
+
+        let nextLaunch = HostPermissionState()
+        trusted = false
+        nextLaunch.refresh(isGranted: { $0 == .input }, isTrusted: { trusted })
+        precondition(nextLaunch.statuses[.input] == .granted && nextLaunch.statuses[.screen] == .denied)
+        nextLaunch.refresh(isGranted: { permission in
+            precondition(permission == .screen)
+            return true
+        }, isTrusted: { trusted })
+        precondition(!nextLaunch.needsRefresh)
+    }
+
+    @MainActor static func restartPrompts() {
+        let state = HostPermissionState()
+        func refresh(trusted: Bool, canPost: Bool = false) {
+            state.refresh(isGranted: { $0 == .screen || canPost }, isTrusted: { trusted })
+        }
+
+        refresh(trusted: false)
+        precondition(!state.takeRestartPrompt())
+        refresh(trusted: true)
+        precondition(state.takeRestartPrompt())
+        refresh(trusted: true)
+        precondition(!state.takeRestartPrompt(), "Polling or a second window must not repeat the alert")
+        precondition(state.takeRestartPrompt(manual: true), "Later must leave a manual restart option")
+        refresh(trusted: false)
+        precondition(!state.takeRestartPrompt(manual: true))
+        refresh(trusted: true)
+        precondition(state.takeRestartPrompt(), "A new grant can require another restart")
+        refresh(trusted: true, canPost: true)
+        precondition(!state.takeRestartPrompt(manual: true))
+
+        let transient = HostPermissionState()
+        transient.refresh(isGranted: { _ in false }, isTrusted: { true })
+        precondition(!transient.takeRestartPrompt(), "Let screen recording handle the combined restart")
+        transient.refresh(isGranted: { $0 == .input }, isTrusted: { true })
+        precondition(!transient.takeRestartPrompt(), "Skip the alert if input access already took effect")
+        precondition(transient.takeRestartPrompt(manual: true), "Screen recording can use the same restart action")
+    }
+
     static func launchPermissions() {
         let suite = "SteedDesk.HostTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        func next(_ build: String, granted: Set<HostPermission> = []) -> HostPermission? {
-            HostPermission.nextLaunchRequest(build: build, defaults: defaults, isGranted: granted.contains)
+        func next(_ build: String, granted: Set<HostPermission> = [], trusted: Bool = false) -> HostPermission? {
+            HostPermission.nextLaunchRequest(build: build, defaults: defaults,
+                                             isGranted: granted.contains, isTrusted: { trusted })
         }
 
         // Resuming after a system prompt or relaunch must not repeat the first request.
+        precondition(HostPermission.allCases == [.input, .screen])
         precondition(next("1.0-1") == .input)
-        precondition(next("1.0-1") == .screen)
+        precondition(next("1.0-1") == nil, "Do not overlap the two authorization dialogs")
+        precondition(next("1.0-1", trusted: true) == .screen, "Pending input must not require an early restart")
         precondition(next("1.0-1") == nil)
         precondition(next("1.0-2", granted: [.input]) == .screen)
         precondition(next("1.0-2") == nil)

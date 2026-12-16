@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Combine
 import Security
 
@@ -42,15 +43,65 @@ enum HostPermission: String, CaseIterable {
     }()
 
     static func nextLaunchRequest(build: String, defaults: UserDefaults = .standard,
-                                  isGranted: (Self) -> Bool = { $0.isGranted }) -> Self? {
-        for permission in allCases {
-            let key = "hostPermissionBuild.\(permission.rawValue)"
-            guard defaults.string(forKey: key) != build else { continue }
-            // The system dialog may deactivate or restart the app. Never cache permission itself.
-            defaults.set(build, forKey: key)
-            if !isGranted(permission) { return permission }
+                                  isGranted: (Self) -> Bool = { $0.isGranted },
+                                  isTrusted: () -> Bool = { AXIsProcessTrusted() }) -> Self? {
+        let inputKey = "hostPermissionBuild.\(Self.input.rawValue)"
+        let screenKey = "hostPermissionBuild.\(Self.screen.rawValue)"
+        let askedInput = defaults.string(forKey: inputKey) == build
+        let askedScreen = defaults.string(forKey: screenKey) == build
+        guard !askedInput || !askedScreen else { return nil }
+
+        // Let the screen recording prompt restart both permissions, even if PostEvent is still pending.
+        if !askedInput { defaults.set(build, forKey: inputKey) }
+        if !isGranted(.input) && !isTrusted() {
+            return askedInput ? nil : .input
         }
-        return nil
+        guard !askedScreen else { return nil }
+        defaults.set(build, forKey: screenKey)
+        return isGranted(.screen) ? nil : .screen
+    }
+
+    @MainActor static func requestOnActivation() {
+        while NSApp.isActive, let permission = nextLaunchRequest(build: currentBuild) {
+            // A system prompt can return before the user responds. Resume on activation or a status change.
+            guard permission.request() else { return }
+        }
+    }
+}
+
+/// Display state for this launch only. Screen capture and input still check live system access.
+@MainActor
+final class HostPermissionState: ObservableObject {
+    enum Status { case denied, pending, granted }
+
+    @Published private(set) var statuses: [HostPermission: Status] = [:]
+    var needsRefresh: Bool { HostPermission.allCases.contains { statuses[$0] != .granted } }
+    private var offeredRestart = false
+
+    var needsInputRestart: Bool { statuses[.input] == .pending && statuses[.screen] == .granted }
+
+    func takeRestartPrompt(manual: Bool = false) -> Bool {
+        if manual && statuses[.screen] == .denied { return true }
+        guard needsInputRestart, manual || !offeredRestart else { return false }
+        offeredRestart = true
+        return true
+    }
+
+    func refresh(isGranted: (HostPermission) -> Bool = { $0.isGranted },
+                 isTrusted: () -> Bool = { AXIsProcessTrusted() }) {
+        var next = statuses
+        for permission in HostPermission.allCases where statuses[permission] != .granted {
+            if isGranted(permission) {
+                next[permission] = .granted
+            } else if permission == .input && isTrusted() {
+                // Accessibility may be enabled before this process can post events.
+                next[permission] = .pending
+            } else {
+                next[permission] = .denied
+            }
+        }
+        if next[.input] != .pending { offeredRestart = false }
+        if statuses != next { statuses = next }
     }
 }
 

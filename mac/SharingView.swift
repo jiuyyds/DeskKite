@@ -25,45 +25,131 @@ struct SharingControl: View {
 
 struct HostPermissionSettings: View {
     @Environment(\.openURL) private var openURL
-    @State private var granted = Set<HostPermission>()
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.appearsActive) private var appearsActive
+    @EnvironmentObject private var permissions: HostPermissionState
+    @State private var showRestart = false
+    @State private var requestedScreen = false
+
+    private var offerRestart: Bool {
+        appearsActive && scenePhase == .active && permissions.needsInputRestart
+    }
+
+    private var canRestart: Bool {
+        permissions.needsInputRestart || (requestedScreen && permissions.statuses[.screen] == .denied)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            row(.screen, title: "屏幕录制", icon: "rectangle.dashed.badge.record",
-                purpose: "允许对方查看主屏幕", action: "授权录屏")
             row(.input, title: "辅助功能", icon: "keyboard",
                 purpose: "允许对方操作键盘和鼠标", action: "授权键鼠")
-            if granted.count < HostPermission.allCases.count {
-                Text("如果系统设置中没有 SteedDesk，点按列表下方的「+」添加当前应用。授权录屏后可能需要重新打开应用。")
+            row(.screen, title: "屏幕录制", icon: "rectangle.dashed.badge.record",
+                purpose: "允许对方查看主屏幕", action: "授权录屏")
+            if permissions.statuses[.input] == .pending && !permissions.needsInputRestart {
+                Text("辅助功能已授权。请继续授权屏幕录制，最后按系统提示重新打开 SteedDesk。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if canRestart {
+                Button("退出并重新打开…") {
+                    showRestart = permissions.takeRestartPrompt(manual: true)
+                }.buttonStyle(.link)
+            }
+            if permissions.statuses.values.contains(.denied) {
+                Text("如果系统设置中没有 SteedDesk，点按列表下方的「+」添加当前应用。")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("在访达中显示当前应用") {
                     NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
                 }.buttonStyle(.link)
             }
         }
-        .onAppear(perform: refresh)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            refresh()
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while permissions.needsRefresh && !Task.isCancelled {
+                permissions.refresh()
+                guard permissions.needsRefresh else { return }
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+        }
+        .task(id: permissions.needsRefresh) {
+            guard permissions.needsRefresh else { return }
+            let activations = NotificationCenter.default.notifications(named: NSApplication.didBecomeActiveNotification)
+            for await _ in activations {
+                guard permissions.needsRefresh else { return }
+                permissions.refresh()
+            }
+        }
+        .onChange(of: permissions.statuses[.input]) { _, input in
+            if input == .granted || input == .pending, permissions.statuses[.screen] == .denied {
+                HostPermission.requestOnActivation()
+            }
+        }
+        .task(id: offerRestart) {
+            guard offerRestart else { return }
+            // Let the system finish applying the grant before offering an app restart.
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            permissions.refresh()
+            if permissions.takeRestartPrompt() { showRestart = true }
+        }
+        .onChange(of: canRestart) { _, available in
+            if !available { showRestart = false }
+        }
+        .alert("退出并重新打开 SteedDesk？", isPresented: $showRestart) {
+            Button("退出并重新打开") {
+                permissions.refresh()
+                if canRestart { restart() }
+            }
+            Button("稍后", role: .cancel) {}
+        } message: {
+            Text("重新打开后，SteedDesk 会重新检查辅助功能和屏幕录制权限。当前远程连接将断开。")
         }
     }
 
-    private func refresh() {
-        granted = Set(HostPermission.allCases.filter(\.isGranted))
+    private func restart() {
+        guard let executable = Bundle.main.executableURL, FileManager.default.isExecutableFile(atPath: executable.path) else {
+            NSApp.presentError(CocoaError(.fileNoSuchFile))
+            return
+        }
+        let waiter = Process()
+        waiter.executableURL = URL(fileURLWithPath: "/bin/sh")
+        // Keep the signed bundle intact. Open this path only after this process exits.
+        waiter.arguments = ["-c", """
+            count=0
+            while kill -0 "$1" 2>/dev/null; do
+                [ "$count" -lt 100 ] || exit 1
+                /bin/sleep 0.1
+                count=$((count + 1))
+            done
+            exec /usr/bin/open -n "$2"
+            """, "SteedDesk", String(ProcessInfo.processInfo.processIdentifier), Bundle.main.bundleURL.path]
+        do {
+            try waiter.run()
+            NSApp.terminate(nil)
+        } catch {
+            NSApp.presentError(error)
+        }
     }
 
     private func row(_ permission: HostPermission, title: String, icon: String,
                      purpose: String, action: String) -> some View {
-        let allowed = granted.contains(permission)
+        let status = permissions.statuses[permission]
         return HStack {
             VStack(alignment: .leading, spacing: 4) {
                 Label(title, systemImage: icon)
                 Text(purpose).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Text(allowed ? "已授权" : "未授权").foregroundStyle(allowed ? Color.green : .secondary)
-            Button(allowed ? "管理权限" : action) {
-                permission.request()
-                refresh()
+            switch status {
+            case .granted: Text("已授权").foregroundStyle(.green)
+            case .pending: Text("待生效").foregroundStyle(.orange)
+            case .denied: Text("未授权").foregroundStyle(.secondary)
+            case nil: Text("检查中…").foregroundStyle(.secondary)
+            }
+            Button(status == .denied ? action : "管理权限") {
+                if status == .denied {
+                    if permission == .screen { requestedScreen = true }
+                    permission.request()
+                    permissions.refresh()
+                }
                 openURL(permission.settingsURL)
             }.buttonStyle(.bordered)
         }
@@ -135,19 +221,8 @@ struct HostObserver: View {
 
 @MainActor
 final class MacDelegate: NSObject, NSApplicationDelegate {
-    private var requesting = false
-
     func applicationDidBecomeActive(_ notification: Notification) {
-        guard !requesting else { return }
-        requesting = true
-        Task { @MainActor in
-            defer { requesting = false }
-            while NSApp.isActive, let permission = HostPermission.nextLaunchRequest(build: HostPermission.currentBuild) {
-                permission.request()
-                // The system prompt may take focus asynchronously. Resume on the next activation.
-                try? await Task.sleep(for: .milliseconds(750))
-            }
-        }
+        HostPermission.requestOnActivation()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
