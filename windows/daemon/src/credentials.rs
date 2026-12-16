@@ -27,6 +27,8 @@ pub struct StoredSession {
     pub prefer_virtual_display: bool,
     #[serde(default = "default_true")]
     pub lan_discoverable: bool,
+    #[serde(default = "default_true")]
+    pub has_password: bool,
 }
 
 pub fn default_session_path() -> PathBuf {
@@ -151,6 +153,7 @@ mod tests {
             keep_awake: true,
             prefer_virtual_display: false,
             lan_discoverable: true,
+            has_password: true,
         };
 
         save_session(&tmp, &session).unwrap();
@@ -169,5 +172,6 @@ mod tests {
         }"#;
         let parsed: StoredSession = serde_json::from_str(json).unwrap();
         assert!(parsed.lan_discoverable);
+        assert!(parsed.has_password);
     }
 }

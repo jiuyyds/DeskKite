@@ -49,6 +49,7 @@ export interface UserRow {
   password_salt: string;
   mesh_network_name: string;
   mesh_network_secret: string;
+  has_password?: number;
   created_at: number;
 }
 
@@ -59,10 +60,12 @@ export interface DeviceRow {
   hostname: string;
   os: string;
   device_pubkey: string | null;
+  machine_id?: string | null;
   virtual_ip: string | null;
   lan_ips: string | null;
   allow_remote: number;
   prefer_virtual_display: number;
+  is_offline?: number;
   last_seen_at: number;
   created_at: number;
 }

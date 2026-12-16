@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { LogOut, Radio, RefreshCw } from "lucide-react";
+import { KeyRound, LogOut, Radio, RefreshCw } from "lucide-react";
 import { SUPPORTED_LOCALES, useI18n, type LocaleCode } from "../i18n";
 import { api } from "../tauriApi";
 import type { DaemonStatus, UpdateStatus } from "../types";
@@ -23,6 +23,106 @@ export function SettingsView({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [trayHidden, setTrayHidden] = useState(false);
   const [noticeHidden, setNoticeHidden] = useState(false);
+  const [pwdOpen, setPwdOpen] = useState(false);
+  const [pwdForgotMode, setPwdForgotMode] = useState(false);
+  const [oldPwd, setOldPwd] = useState("");
+  const [newPwd, setNewPwd] = useState("");
+  const [confirmPwd, setConfirmPwd] = useState("");
+  const [otpCode, setOtpCode] = useState("");
+  const [otpCooldownUntil, setOtpCooldownUntil] = useState<number | null>(null);
+  const [otpCooldown, setOtpCooldown] = useState(0);
+  const [pwdBusy, setPwdBusy] = useState(false);
+  const [pwdError, setPwdError] = useState<string | null>(null);
+  const [pwdInfo, setPwdInfo] = useState<string | null>(null);
+
+  const hasPassword = status.user?.has_password !== false;
+
+  useEffect(() => {
+    if (!otpCooldownUntil) {
+      setOtpCooldown(0);
+      return;
+    }
+    const tick = () => {
+      const rem = Math.max(0, Math.ceil((otpCooldownUntil - Date.now()) / 1000));
+      setOtpCooldown(rem);
+      if (rem === 0) setOtpCooldownUntil(null);
+    };
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [otpCooldownUntil]);
+
+  async function handleSendPasswordOtp() {
+    const email = status.user?.email;
+    if (!email) return;
+    setPwdError(null);
+    setPwdInfo(null);
+    setPwdBusy(true);
+    try {
+      const res = await api.sendEmailOtp(email);
+      setOtpCooldownUntil(Date.now() + (res.retry_after || 60) * 1000);
+      if (res.dev_code) {
+        setPwdInfo(t("otpDev", { code: res.dev_code }));
+      } else {
+        setPwdInfo(t("otpSent"));
+      }
+    } catch (e) {
+      const msg = String(e);
+      const waitMatch = msg.match(/Please wait\s+(\d+)s/i);
+      if (waitMatch) {
+        const sec = Math.max(1, Number.parseInt(waitMatch[1], 10));
+        setOtpCooldownUntil(Date.now() + sec * 1000);
+        setPwdError(t("rateLimitedWait", { s: sec }));
+      } else {
+        setPwdError(msg);
+      }
+    } finally {
+      setPwdBusy(false);
+    }
+  }
+
+  async function handlePasswordSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setPwdError(null);
+    setPwdInfo(null);
+    if (newPwd.length < 8) {
+      setPwdError(t("pwdTooShort"));
+      return;
+    }
+    if (newPwd !== confirmPwd) {
+      setPwdError(t("pwdMismatch"));
+      return;
+    }
+    setPwdBusy(true);
+    try {
+      if (!hasPassword) {
+        const nextStatus = await api.setPasswordWithOtp(otpCode.trim(), newPwd);
+        onStatusChange(nextStatus);
+        setPwdInfo(t("pwdSetSuccess"));
+        setOtpCode("");
+        setNewPwd("");
+        setConfirmPwd("");
+      } else if (pwdForgotMode) {
+        const email = status.user?.email ?? "";
+        await api.resetPasswordWithOtp(email, otpCode.trim(), newPwd);
+        setPwdInfo(t("pwdChangeSuccess"));
+        setOtpCode("");
+        setNewPwd("");
+        setConfirmPwd("");
+        setPwdForgotMode(false);
+      } else {
+        await api.changePassword(oldPwd, newPwd);
+        setPwdInfo(t("pwdChangeSuccess"));
+        setOldPwd("");
+        setNewPwd("");
+        setConfirmPwd("");
+      }
+    } catch (err) {
+      setPwdError(String(err));
+    } finally {
+      setPwdBusy(false);
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -335,6 +435,137 @@ export function SettingsView({
             <LogOut size={15} />
             {t("logout")}
           </button>
+        </div>
+
+        <div className="setting-item" style={{ flexDirection: "column", alignItems: "stretch", gap: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <strong>{t("pwdSectionTitle")}</strong>
+                <span className={hasPassword ? "badge ok" : "badge warn"}>
+                  {hasPassword ? t("pwdConfiguredBadge") : t("pwdNotSetBadge")}
+                </span>
+              </div>
+              <p className="muted small" style={{ marginTop: 4 }}>
+                {hasPassword ? t("pwdChangeDesc") : t("pwdSetDesc")}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => {
+                setPwdOpen((v) => !v);
+                setPwdError(null);
+                setPwdInfo(null);
+              }}
+            >
+              <KeyRound size={14} />
+              {hasPassword ? t("pwdChangeBtn") : t("pwdSetBtn")}
+            </button>
+          </div>
+
+          {pwdOpen && (
+            <form
+              onSubmit={(e) => void handlePasswordSubmit(e)}
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 10,
+                paddingTop: 10,
+                borderTop: "1px solid var(--border-color, rgba(128,128,128,0.18))",
+              }}
+            >
+              {!hasPassword || pwdForgotMode ? (
+                <label className="field">
+                  <span>{t("otpLabel")}</span>
+                  <div className="otp-row">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      placeholder={t("otpPlaceholder")}
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ""))}
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={pwdBusy || otpCooldown > 0}
+                      onClick={() => void handleSendPasswordOtp()}
+                    >
+                      {otpCooldown > 0 ? t("resendIn", { s: otpCooldown }) : t("sendOtp")}
+                    </button>
+                  </div>
+                </label>
+              ) : (
+                <label className="field">
+                  <span>{t("pwdOldLabel")}</span>
+                  <input
+                    type="password"
+                    placeholder={t("pwdOldPlaceholder")}
+                    value={oldPwd}
+                    onChange={(e) => setOldPwd(e.target.value)}
+                    required
+                  />
+                </label>
+              )}
+
+              <label className="field">
+                <span>{t("pwdNewLabel")}</span>
+                <input
+                  type="password"
+                  placeholder={t("pwdNewPlaceholder")}
+                  minLength={8}
+                  value={newPwd}
+                  onChange={(e) => setNewPwd(e.target.value)}
+                  required
+                />
+              </label>
+
+              <label className="field">
+                <span>{t("pwdConfirmLabel")}</span>
+                <input
+                  type="password"
+                  placeholder={t("pwdConfirmPlaceholder")}
+                  minLength={8}
+                  value={confirmPwd}
+                  onChange={(e) => setConfirmPwd(e.target.value)}
+                  required
+                />
+              </label>
+
+              {pwdError && <div className="alert error">{pwdError}</div>}
+              {pwdInfo && <div className="alert info">{pwdInfo}</div>}
+
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                {hasPassword ? (
+                  <button
+                    type="button"
+                    className="link-btn"
+                    onClick={() => {
+                      setPwdForgotMode((v) => !v);
+                      setPwdError(null);
+                      setPwdInfo(null);
+                    }}
+                  >
+                    {pwdForgotMode ? t("pwdBackToChange") : t("pwdForgotLink")}
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <button type="submit" className="btn-primary" disabled={pwdBusy}>
+                  {pwdBusy
+                    ? t("connecting")
+                    : !hasPassword
+                      ? t("pwdSetBtn")
+                      : pwdForgotMode
+                        ? t("pwdResetBtn")
+                        : t("pwdChangeBtn")}
+                </button>
+              </div>
+            </form>
+          )}
         </div>
       </section>
     </div>

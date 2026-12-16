@@ -1,7 +1,34 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::DEFAULT_API_BASE_URL;
+
+fn default_true() -> bool {
+    true
+}
+
+/// Derives a deterministic UUID-formatted `device_id` from a stable hardware machine fingerprint
+/// (e.g. Windows `MachineGuid`) and an account identifier (email or user_id).
+/// Ensures the same physical PC under the same account always maps to the same device record
+/// even when the user changes `device_name`, switches Wi-Fi/Ethernet, or changes IP.
+pub fn derive_stable_device_id(machine_fingerprint: &str, account_key: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"steeddesk-device-v1:");
+    hasher.update(machine_fingerprint.trim().to_ascii_lowercase().as_bytes());
+    hasher.update(b":");
+    hasher.update(account_key.trim().to_ascii_lowercase().as_bytes());
+    let digest = hasher.finalize();
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&digest[..16]);
+    b[6] = (b[6] & 0x0f) | 0x50; // version 5 style
+    b[8] = (b[8] & 0x3f) | 0x80; // RFC 4122 variant
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    )
+}
 
 pub const PLATFORM: &str = std::env::consts::OS;
 pub const ARCH: &str = if cfg!(target_arch = "x86_64") {
@@ -30,6 +57,8 @@ pub enum ApiError {
 pub struct UserInfo {
     pub id: String,
     pub email: String,
+    #[serde(default = "default_true")]
+    pub has_password: bool,
     pub created_at: i64,
 }
 
@@ -72,11 +101,15 @@ pub struct DeviceRecord {
     pub hostname: String,
     pub os: String,
     pub device_pubkey: Option<String>,
+    #[serde(default)]
+    pub machine_id: Option<String>,
     pub virtual_ip: Option<String>,
     #[serde(default)]
     pub lan_ips: Vec<String>,
     pub allow_remote: bool,
     pub prefer_virtual_display: bool,
+    #[serde(default)]
+    pub is_offline: bool,
     pub last_seen_at: i64,
     pub created_at: i64,
 }
@@ -90,6 +123,8 @@ pub struct RegisterDeviceRequest {
     pub os: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_pubkey: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub virtual_ip: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -236,6 +271,11 @@ struct DeviceEnvelope {
 struct MeEnvelope {
     user: UserInfo,
     mesh: MeshCredentials,
+}
+
+#[derive(Debug, Deserialize)]
+struct UserEnvelope {
+    user: UserInfo,
 }
 
 #[derive(Debug, Deserialize)]
@@ -392,10 +432,95 @@ impl ApiClient {
     }
 
     pub async fn logout(&self, refresh_token: &str) -> Result<(), ApiError> {
+        self.logout_device(refresh_token, None).await
+    }
+
+    pub async fn logout_device(
+        &self,
+        refresh_token: &str,
+        device_id: Option<&str>,
+    ) -> Result<(), ApiError> {
         let res = self
             .http
             .post(format!("{}/api/auth/logout", self.base_url))
-            .json(&serde_json::json!({ "refresh_token": refresh_token }))
+            .json(&serde_json::json!({
+                "refresh_token": refresh_token,
+                "device_id": device_id,
+            }))
+            .send()
+            .await?;
+        let _: serde_json::Value = Self::parse_json(res).await?;
+        Ok(())
+    }
+
+    pub async fn set_password_with_otp(
+        &self,
+        access_token: &str,
+        code: &str,
+        new_password: &str,
+    ) -> Result<UserInfo, ApiError> {
+        let res = self
+            .http
+            .post(format!("{}/api/auth/password/set", self.base_url))
+            .bearer_auth(access_token)
+            .json(&serde_json::json!({
+                "code": code,
+                "new_password": new_password,
+            }))
+            .send()
+            .await?;
+        let env: UserEnvelope = Self::parse_json(res).await?;
+        Ok(env.user)
+    }
+
+    pub async fn change_password(
+        &self,
+        access_token: &str,
+        old_password: &str,
+        new_password: &str,
+    ) -> Result<UserInfo, ApiError> {
+        let res = self
+            .http
+            .post(format!("{}/api/auth/password/change", self.base_url))
+            .bearer_auth(access_token)
+            .json(&serde_json::json!({
+                "old_password": old_password,
+                "new_password": new_password,
+            }))
+            .send()
+            .await?;
+        let env: UserEnvelope = Self::parse_json(res).await?;
+        Ok(env.user)
+    }
+
+    pub async fn reset_password_with_otp(
+        &self,
+        email: &str,
+        code: &str,
+        new_password: &str,
+    ) -> Result<(), ApiError> {
+        let res = self
+            .http
+            .post(format!("{}/api/auth/password/reset", self.base_url))
+            .json(&serde_json::json!({
+                "email": email,
+                "code": code,
+                "new_password": new_password,
+            }))
+            .send()
+            .await?;
+        let _: serde_json::Value = Self::parse_json(res).await?;
+        Ok(())
+    }
+
+    pub async fn device_offline(&self, access_token: &str, device_id: &str) -> Result<(), ApiError> {
+        let res = self
+            .http
+            .post(format!(
+                "{}/api/devices/{}/offline",
+                self.base_url, device_id
+            ))
+            .bearer_auth(access_token)
             .send()
             .await?;
         let _: serde_json::Value = Self::parse_json(res).await?;
@@ -629,6 +754,19 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    #[test]
+    fn derive_stable_device_id_is_deterministic_and_account_scoped() {
+        let a1 = derive_stable_device_id("win-1234-ABCD", "User@Example.com");
+        let a2 = derive_stable_device_id("  win-1234-abcd ", "user@example.com ");
+        let b1 = derive_stable_device_id("win-1234-abcd", "other@example.com");
+        let c1 = derive_stable_device_id("win-9999-zzzz", "user@example.com");
+        assert_eq!(a1, a2);
+        assert_ne!(a1, b1);
+        assert_ne!(a1, c1);
+        assert_eq!(a1.len(), 36);
+        assert_eq!(&a1[14..15], "5");
+    }
 
     #[tokio::test]
     async fn heartbeat_reports_target_and_ignores_mismatched_updates_from_old_servers() {

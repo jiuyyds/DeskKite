@@ -2,6 +2,7 @@ export interface UserInfo {
   id: string;
   email: string;
   created_at: number;
+  has_password?: boolean;
 }
 
 export type RouteKind = "lan" | "p2p" | "relay";
@@ -96,6 +97,7 @@ export interface DisplayReport {
 export interface DeviceRecord {
   id: string;
   user_id: string;
+  machine_id?: string | null;
   device_name: string;
   hostname: string;
   os: string;
@@ -104,6 +106,7 @@ export interface DeviceRecord {
   lan_ips?: string[];
   allow_remote: boolean;
   prefer_virtual_display: boolean;
+  is_offline?: boolean;
   last_seen_at: number;
   created_at: number;
 }

@@ -51,17 +51,23 @@ function normalizePairingCode(raw: string): string {
   return raw.replace(/[\s-]+/g, "").toUpperCase();
 }
 
-async function createUserRecord(env: Env, email: string, password: string): Promise<UserRow> {
+async function createUserRecord(
+  env: Env,
+  email: string,
+  password: string,
+  hasPassword = true,
+): Promise<UserRow> {
   const userId = crypto.randomUUID();
   const now = Math.floor(Date.now() / 1000);
   const { hashHex, saltHex } = await hashPassword(password);
   const { meshNetworkName, meshNetworkSecret } = generateMeshCredentials(userId);
+  const hasPwdFlag = hasPassword ? 1 : 0;
 
   await env.DB.prepare(
-    `INSERT INTO users (id, email, password_hash, password_salt, mesh_network_name, mesh_network_secret, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO users (id, email, password_hash, password_salt, mesh_network_name, mesh_network_secret, has_password, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(userId, email, hashHex, saltHex, meshNetworkName, meshNetworkSecret, now)
+    .bind(userId, email, hashHex, saltHex, meshNetworkName, meshNetworkSecret, hasPwdFlag, now)
     .run();
 
   return {
@@ -71,6 +77,7 @@ async function createUserRecord(env: Env, email: string, password: string): Prom
     password_salt: saltHex,
     mesh_network_name: meshNetworkName,
     mesh_network_secret: meshNetworkSecret,
+    has_password: hasPwdFlag,
     created_at: now,
   };
 }
@@ -79,6 +86,7 @@ function formatUser(user: UserRow) {
   return {
     id: user.id,
     email: user.email,
+    has_password: user.has_password !== 0,
     created_at: user.created_at,
   };
 }
@@ -132,10 +140,12 @@ function formatDevice(device: DeviceRow) {
     hostname: device.hostname,
     os: device.os,
     device_pubkey: device.device_pubkey,
+    machine_id: device.machine_id ?? null,
     virtual_ip: device.virtual_ip,
     lan_ips: parseStoredLanIps(device.lan_ips),
     allow_remote: device.allow_remote === 1,
     prefer_virtual_display: device.prefer_virtual_display === 1,
+    is_offline: device.is_offline === 1,
     last_seen_at: device.last_seen_at,
     created_at: device.created_at,
   };
@@ -337,17 +347,12 @@ async function handleSendEmailOtp(
   return errorJson("MAIL_NOT_CONFIGURED", "邮件服务尚未配置 RESEND_API_KEY", 503);
 }
 
-async function handleVerifyEmailOtp(
-  request: Request,
+async function verifyAndConsumeEmailOtp(
   env: Env,
   cfg: RuntimeConfig,
-): Promise<Response> {
-  const body = await readJsonBody<{ email?: string; code?: string; device_id?: string }>(request);
-  if (!body || typeof body.email !== "string" || typeof body.code !== "string") {
-    return errorJson("INVALID_INPUT", "email and code are required", 400);
-  }
-  const email = body.email.trim().toLowerCase();
-  const code = body.code.trim();
+  email: string,
+  code: string,
+): Promise<Response | null> {
   if (!EMAIL_REGEX.test(email) || !/^\d{6}$/.test(code)) {
     return errorJson("INVALID_OTP", "Invalid email or 6-digit verification code", 400);
   }
@@ -381,6 +386,22 @@ async function handleVerifyEmailOtp(
   }
 
   await env.DB.prepare("DELETE FROM email_otps WHERE email = ?").bind(email).run();
+  return null;
+}
+
+async function handleVerifyEmailOtp(
+  request: Request,
+  env: Env,
+  cfg: RuntimeConfig,
+): Promise<Response> {
+  const body = await readJsonBody<{ email?: string; code?: string; device_id?: string }>(request);
+  if (!body || typeof body.email !== "string" || typeof body.code !== "string") {
+    return errorJson("INVALID_INPUT", "email and code are required", 400);
+  }
+  const email = body.email.trim().toLowerCase();
+  const code = body.code.trim();
+  const otpErr = await verifyAndConsumeEmailOtp(env, cfg, email, code);
+  if (otpErr) return otpErr;
 
   let user = await env.DB.prepare("SELECT * FROM users WHERE email = ?")
     .bind(email)
@@ -389,7 +410,8 @@ async function handleVerifyEmailOtp(
     if (!cfg.allowRegistration) {
       return errorJson("REGISTRATION_DISABLED", "当前已关闭新用户注册", 403);
     }
-    user = await createUserRecord(env, email, randomHex(32));
+    // New OTP-created account has no user-chosen password yet; require fresh OTP before setting one.
+    user = await createUserRecord(env, email, randomHex(32), false);
   }
 
   const session = await issueSession(
@@ -404,6 +426,126 @@ async function handleVerifyEmailOtp(
     user: formatUser(user),
     mesh: formatMesh(user),
   });
+}
+
+async function handleSetPasswordWithOtp(
+  request: Request,
+  env: Env,
+  auth: JwtPayload,
+  cfg: RuntimeConfig,
+): Promise<Response> {
+  const body = await readJsonBody<{ code?: string; new_password?: string }>(request);
+  if (!body || typeof body.code !== "string" || typeof body.new_password !== "string") {
+    return errorJson("INVALID_INPUT", "code and new_password are required", 400);
+  }
+  const newPassword = body.new_password;
+  if (newPassword.length < 8 || newPassword.length > 128) {
+    return errorJson("INVALID_PASSWORD", "Password must be 8 to 128 characters", 400);
+  }
+
+  const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?")
+    .bind(auth.sub)
+    .first<UserRow>();
+  if (!user) {
+    return errorJson("NOT_FOUND", "User not found", 404);
+  }
+
+  const otpErr = await verifyAndConsumeEmailOtp(env, cfg, user.email.toLowerCase(), body.code.trim());
+  if (otpErr) return otpErr;
+
+  const { hashHex, saltHex } = await hashPassword(newPassword);
+  await env.DB.prepare(
+    "UPDATE users SET password_hash = ?, password_salt = ?, has_password = 1 WHERE id = ?",
+  )
+    .bind(hashHex, saltHex, user.id)
+    .run();
+
+  return json({
+    ok: true,
+    user: formatUser({ ...user, password_hash: hashHex, password_salt: saltHex, has_password: 1 }),
+  });
+}
+
+async function handleChangePassword(
+  request: Request,
+  env: Env,
+  auth: JwtPayload,
+): Promise<Response> {
+  const body = await readJsonBody<{ old_password?: string; new_password?: string }>(request);
+  if (!body || typeof body.old_password !== "string" || typeof body.new_password !== "string") {
+    return errorJson("INVALID_INPUT", "old_password and new_password are required", 400);
+  }
+  const newPassword = body.new_password;
+  if (newPassword.length < 8 || newPassword.length > 128) {
+    return errorJson("INVALID_PASSWORD", "Password must be 8 to 128 characters", 400);
+  }
+
+  const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?")
+    .bind(auth.sub)
+    .first<UserRow>();
+  if (!user) {
+    return errorJson("NOT_FOUND", "User not found", 404);
+  }
+  if (user.has_password === 0) {
+    return errorJson("PASSWORD_NOT_SET", "当前账号尚未设置密码，请先通过邮箱验证码设置密码", 400);
+  }
+
+  const valid = await verifyPassword(body.old_password, user.password_hash, user.password_salt);
+  if (!valid) {
+    return errorJson("INVALID_OLD_PASSWORD", "旧密码不正确", 401);
+  }
+
+  const { hashHex, saltHex } = await hashPassword(newPassword);
+  await env.DB.prepare(
+    "UPDATE users SET password_hash = ?, password_salt = ?, has_password = 1 WHERE id = ?",
+  )
+    .bind(hashHex, saltHex, user.id)
+    .run();
+
+  return json({
+    ok: true,
+    user: formatUser({ ...user, password_hash: hashHex, password_salt: saltHex, has_password: 1 }),
+  });
+}
+
+async function handleResetPasswordWithOtp(
+  request: Request,
+  env: Env,
+  cfg: RuntimeConfig,
+): Promise<Response> {
+  const body = await readJsonBody<{ email?: string; code?: string; new_password?: string }>(request);
+  if (
+    !body ||
+    typeof body.email !== "string" ||
+    typeof body.code !== "string" ||
+    typeof body.new_password !== "string"
+  ) {
+    return errorJson("INVALID_INPUT", "email, code and new_password are required", 400);
+  }
+  const email = body.email.trim().toLowerCase();
+  const newPassword = body.new_password;
+  if (newPassword.length < 8 || newPassword.length > 128) {
+    return errorJson("INVALID_PASSWORD", "Password must be 8 to 128 characters", 400);
+  }
+
+  const otpErr = await verifyAndConsumeEmailOtp(env, cfg, email, body.code.trim());
+  if (otpErr) return otpErr;
+
+  const user = await env.DB.prepare("SELECT * FROM users WHERE email = ?")
+    .bind(email)
+    .first<UserRow>();
+  if (!user) {
+    return errorJson("USER_NOT_FOUND", "该邮箱尚未注册", 404);
+  }
+
+  const { hashHex, saltHex } = await hashPassword(newPassword);
+  await env.DB.prepare(
+    "UPDATE users SET password_hash = ?, password_salt = ?, has_password = 1 WHERE id = ?",
+  )
+    .bind(hashHex, saltHex, user.id)
+    .run();
+
+  return json({ ok: true });
 }
 
 async function handleLogin(request: Request, env: Env, cfg: RuntimeConfig): Promise<Response> {
@@ -466,6 +608,16 @@ async function handleRefresh(request: Request, env: Env, cfg: RuntimeConfig): Pr
     return errorJson("UNAUTHORIZED", "User no longer exists", 401);
   }
 
+  if (stored.device_id) {
+    const devExists = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND user_id = ?")
+      .bind(stored.device_id, stored.user_id)
+      .first();
+    if (!devExists) {
+      await env.DB.prepare("DELETE FROM refresh_tokens WHERE id = ?").bind(stored.id).run();
+      return errorJson("DEVICE_REVOKED", "该设备已被移除，请重新登录", 401);
+    }
+  }
+
   // Rotate refresh token
   await env.DB.prepare("DELETE FROM refresh_tokens WHERE id = ?").bind(stored.id).run();
   const session = await issueSession(env, user, stored.device_id, cfg);
@@ -478,10 +630,22 @@ async function handleRefresh(request: Request, env: Env, cfg: RuntimeConfig): Pr
 }
 
 async function handleLogout(request: Request, env: Env): Promise<Response> {
-  const body = await readJsonBody<{ refresh_token?: string }>(request);
+  const body = await readJsonBody<{ refresh_token?: string; device_id?: string }>(request);
   if (body && typeof body.refresh_token === "string" && body.refresh_token.trim()) {
     const tokenHash = await sha256Hex(body.refresh_token.trim());
+    const stored = await env.DB.prepare(
+      "SELECT id, user_id, device_id FROM refresh_tokens WHERE token_hash = ?",
+    )
+      .bind(tokenHash)
+      .first<{ id: string; user_id: string; device_id: string | null }>();
     await env.DB.prepare("DELETE FROM refresh_tokens WHERE token_hash = ?").bind(tokenHash).run();
+    const targetDevId =
+      stored?.device_id || (typeof body.device_id === "string" && body.device_id.trim() ? body.device_id.trim() : null);
+    if (stored && targetDevId) {
+      await env.DB.prepare("UPDATE devices SET is_offline = 1 WHERE id = ? AND user_id = ?")
+        .bind(targetDevId, stored.user_id)
+        .run();
+    }
   }
   return json({ ok: true });
 }
@@ -511,6 +675,7 @@ async function handleRegisterDevice(
     hostname?: string;
     os?: string;
     device_pubkey?: string | null;
+    machine_id?: string | null;
     virtual_ip?: string | null;
     lan_ips?: unknown;
     allow_remote?: boolean;
@@ -531,13 +696,17 @@ async function handleRegisterDevice(
       : hostname;
   const os = typeof body.os === "string" && body.os.trim() ? body.os.trim().slice(0, 64) : "windows";
   const devicePubkey = typeof body.device_pubkey === "string" ? body.device_pubkey : null;
+  const machineId =
+    typeof body.machine_id === "string" && body.machine_id.trim()
+      ? body.machine_id.trim().slice(0, 128)
+      : null;
   const virtualIp = typeof body.virtual_ip === "string" ? body.virtual_ip : null;
   const lanIpsProvided = body.lan_ips !== undefined;
   const lanIpsJson = lanIpsProvided ? JSON.stringify(sanitizeLanIps(body.lan_ips)) : null;
   const allowRemote = body.allow_remote === false ? 0 : 1;
   const preferVirtualDisplay = body.prefer_virtual_display === true ? 1 : 0;
 
-  const existing = await env.DB.prepare("SELECT * FROM devices WHERE id = ?")
+  let existing = await env.DB.prepare("SELECT * FROM devices WHERE id = ?")
     .bind(requestedId)
     .first<DeviceRow>();
 
@@ -545,12 +714,24 @@ async function handleRegisterDevice(
     return errorJson("FORBIDDEN", "Device ID belongs to another account", 403);
   }
 
+  // Deduplicate same physical machine under the same account even when user changes device_name.
+  if (!existing && machineId) {
+    existing = await env.DB.prepare(
+      "SELECT * FROM devices WHERE user_id = ? AND machine_id = ? ORDER BY last_seen_at DESC LIMIT 1",
+    )
+      .bind(auth.sub, machineId)
+      .first<DeviceRow>();
+  }
+
+  const targetId = existing ? existing.id : requestedId;
+
   if (existing) {
     await env.DB.prepare(
       `UPDATE devices
        SET device_name = ?, hostname = ?, os = ?, device_pubkey = COALESCE(?, device_pubkey),
+           machine_id = COALESCE(?, machine_id),
            virtual_ip = COALESCE(?, virtual_ip), lan_ips = COALESCE(?, lan_ips),
-           allow_remote = ?, prefer_virtual_display = ?, last_seen_at = ?
+           allow_remote = ?, prefer_virtual_display = ?, is_offline = 0, last_seen_at = ?
        WHERE id = ? AND user_id = ?`,
     )
       .bind(
@@ -558,27 +739,29 @@ async function handleRegisterDevice(
         hostname,
         os,
         devicePubkey,
+        machineId,
         virtualIp,
         lanIpsJson,
         allowRemote,
         preferVirtualDisplay,
         now,
-        requestedId,
+        targetId,
         auth.sub,
       )
       .run();
   } else {
     await env.DB.prepare(
-      `INSERT INTO devices (id, user_id, device_name, hostname, os, device_pubkey, virtual_ip, lan_ips, allow_remote, prefer_virtual_display, last_seen_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO devices (id, user_id, device_name, hostname, os, device_pubkey, machine_id, virtual_ip, lan_ips, allow_remote, prefer_virtual_display, is_offline, last_seen_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
     )
       .bind(
-        requestedId,
+        targetId,
         auth.sub,
         deviceName,
         hostname,
         os,
         devicePubkey,
+        machineId,
         virtualIp,
         lanIpsJson,
         allowRemote,
@@ -589,8 +772,15 @@ async function handleRegisterDevice(
       .run();
   }
 
+  // Clean up any older legacy duplicate rows for the same machine_id under this account
+  if (machineId) {
+    await env.DB.prepare("DELETE FROM devices WHERE user_id = ? AND machine_id = ? AND id != ?")
+      .bind(auth.sub, machineId, targetId)
+      .run();
+  }
+
   const saved = await env.DB.prepare("SELECT * FROM devices WHERE id = ? AND user_id = ?")
-    .bind(requestedId, auth.sub)
+    .bind(targetId, auth.sub)
     .first<DeviceRow>();
 
   return json({ ok: true, device: saved ? formatDevice(saved) : null }, existing ? 200 : 201);
@@ -692,7 +882,7 @@ async function handleDeviceHeartbeat(
   const os = typeof body.os === "string" && body.os.trim() ? body.os.trim().slice(0, 64) : existing.os;
 
   await env.DB.prepare(
-    "UPDATE devices SET last_seen_at = ?, virtual_ip = ?, lan_ips = ?, os = ? WHERE id = ? AND user_id = ?",
+    "UPDATE devices SET last_seen_at = ?, is_offline = 0, virtual_ip = ?, lan_ips = ?, os = ? WHERE id = ? AND user_id = ?",
   )
     .bind(now, virtualIp, lanIpsJson, os, deviceId, auth.sub)
     .run();
@@ -711,6 +901,23 @@ async function handleDeviceHeartbeat(
     last_seen_at: now,
     latest_release: latestRelease,
   });
+}
+
+async function handleDeviceOffline(
+  env: Env,
+  auth: JwtPayload,
+  deviceId: string,
+): Promise<Response> {
+  const existing = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND user_id = ?")
+    .bind(deviceId, auth.sub)
+    .first();
+  if (!existing) {
+    return errorJson("NOT_FOUND", "Device not found", 404);
+  }
+  await env.DB.prepare("UPDATE devices SET is_offline = 1 WHERE id = ? AND user_id = ?")
+    .bind(deviceId, auth.sub)
+    .run();
+  return json({ ok: true, device_id: deviceId, is_offline: true });
 }
 
 function formatRelease(row: AppReleaseRow, origin: string): ReleasePayload {
@@ -941,11 +1148,25 @@ async function handleDeleteDevice(
     return errorJson("NOT_FOUND", "Device not found", 404);
   }
 
-  await env.DB.prepare("DELETE FROM devices WHERE id = ? AND user_id = ?")
-    .bind(deviceId, auth.sub)
-    .run();
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM refresh_tokens WHERE device_id = ? AND user_id = ?").bind(
+      deviceId,
+      auth.sub,
+    ),
+    env.DB.prepare("DELETE FROM devices WHERE id = ? AND user_id = ?").bind(deviceId, auth.sub),
+  ]);
 
-  return json({ ok: true, deleted_id: deviceId });
+  let kicked = 0;
+  if (env.UPDATE_HUB) {
+    try {
+      const hub = env.UPDATE_HUB.get(env.UPDATE_HUB.idFromName("global"));
+      kicked = await hub.kickDevice(deviceId, "deleted");
+    } catch (err) {
+      console.error("UpdateHub kickDevice error:", err);
+    }
+  }
+
+  return json({ ok: true, deleted_id: deviceId, kicked_clients: kicked });
 }
 
 async function handleNetworkBootstrap(env: Env, auth: JwtPayload): Promise<Response> {
@@ -1407,6 +1628,9 @@ export default {
       if (method === "POST" && path === "/api/auth/logout") {
         return finalize(await handleLogout(request, env));
       }
+      if (method === "POST" && path === "/api/auth/password/reset") {
+        return finalize(await handleResetPasswordWithOtp(request, env, cfg));
+      }
 
       // Single-use pairing endpoints (available both without login and while logged in)
       if (method === "POST" && path === "/api/pairing/create") {
@@ -1430,6 +1654,12 @@ export default {
       if (method === "GET" && path === "/api/me") {
         return finalize(await handleMe(env, auth));
       }
+      if (method === "POST" && path === "/api/auth/password/set") {
+        return finalize(await handleSetPasswordWithOtp(request, env, auth, cfg));
+      }
+      if (method === "POST" && path === "/api/auth/password/change") {
+        return finalize(await handleChangePassword(request, env, auth));
+      }
       if (method === "POST" && path === "/api/devices/register") {
         return finalize(await handleRegisterDevice(request, env, auth));
       }
@@ -1444,6 +1674,13 @@ export default {
       if (method === "POST" && heartbeatMatch) {
         return finalize(
           await handleDeviceHeartbeat(request, env, auth, decodeURIComponent(heartbeatMatch[1])),
+        );
+      }
+
+      const offlineMatch = path.match(/^\/api\/devices\/([^/]+)\/offline$/);
+      if (method === "POST" && offlineMatch) {
+        return finalize(
+          await handleDeviceOffline(env, auth, decodeURIComponent(offlineMatch[1])),
         );
       }
 

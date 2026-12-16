@@ -10,7 +10,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{mpsc, Notify, RwLock};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{error, info, warn};
@@ -85,11 +85,40 @@ pub fn build_ws_url(api_base_url: &str, hostname: &str, version: &str, build: u6
     )
 }
 
+pub fn build_ws_url_with_device(
+    api_base_url: &str,
+    hostname: &str,
+    version: &str,
+    build: u64,
+    device_id: Option<&str>,
+) -> String {
+    let base = build_ws_url(api_base_url, hostname, version, build);
+    match device_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => {
+            let clean_id: String = id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                .take(128)
+                .collect();
+            if clean_id.is_empty() {
+                base
+            } else {
+                format!("{base}&device_id={clean_id}")
+            }
+        }
+        None => base,
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct WsServerMessage {
     #[serde(rename = "type")]
     msg_type: String,
     release: Option<AppReleaseInfo>,
+    #[serde(default)]
+    device_id: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 #[derive(Clone)]
@@ -97,11 +126,17 @@ pub struct UpdaterController {
     api: ApiClient,
     status: Arc<RwLock<UpdateStatus>>,
     release_tx: mpsc::UnboundedSender<(AppReleaseInfo, bool)>,
+    ws_reconnect_notify: Arc<Notify>,
 }
 
 impl UpdaterController {
     pub async fn status(&self) -> UpdateStatus {
         self.status.read().await.clone()
+    }
+
+    /// Reconnects the Cloudflare push WebSocket so the server tags the current `device_id`.
+    pub fn reconnect_push(&self) {
+        self.ws_reconnect_notify.notify_one();
     }
 
     /// Feeds a release discovered via WebSocket push or heartbeat piggybacking into the worker.
@@ -165,6 +200,7 @@ pub fn spawn_updater(
     api: ApiClient,
     daemon_state: Arc<RwLock<DaemonState>>,
     is_service_mode: bool,
+    kick_tx: mpsc::UnboundedSender<String>,
 ) -> (UpdaterController, Vec<JoinHandle<()>>) {
     let auto_update_enabled = std::env::var("STEEDDESK_DISABLE_AUTO_UPDATE")
         .or_else(|_| std::env::var("DESKKITE_DISABLE_AUTO_UPDATE"))
@@ -185,17 +221,21 @@ pub fn spawn_updater(
     }));
 
     let (release_tx, release_rx) = mpsc::unbounded_channel::<(AppReleaseInfo, bool)>();
+    let ws_reconnect_notify = Arc::new(Notify::new());
     let controller = UpdaterController {
         api: api.clone(),
         status: Arc::clone(&status),
         release_tx: release_tx.clone(),
+        ws_reconnect_notify: Arc::clone(&ws_reconnect_notify),
     };
 
     let ws_api_url = api.base_url().to_string();
     let ws_status = Arc::clone(&status);
     let ws_tx = release_tx.clone();
+    let ws_state = Arc::clone(&daemon_state);
+    let ws_reconnect = Arc::clone(&ws_reconnect_notify);
     let ws_handle = tokio::spawn(async move {
-        run_ws_push_loop(ws_api_url, ws_status, ws_tx).await;
+        run_ws_push_loop(ws_api_url, ws_state, ws_status, ws_tx, kick_tx, ws_reconnect).await;
     });
 
     let worker_status = Arc::clone(&status);
@@ -216,14 +256,27 @@ pub fn spawn_updater(
 
 async fn run_ws_push_loop(
     api_base_url: String,
+    daemon_state: Arc<RwLock<DaemonState>>,
     status: Arc<RwLock<UpdateStatus>>,
     release_tx: mpsc::UnboundedSender<(AppReleaseInfo, bool)>,
+    kick_tx: mpsc::UnboundedSender<String>,
+    reconnect_notify: Arc<Notify>,
 ) {
     let hostname = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WINDOWS-PC".into());
-    let ws_url = build_ws_url(&api_base_url, &hostname, CURRENT_VERSION, current_build());
     let mut backoff_secs: u64 = 3;
 
     loop {
+        let current_device_id = {
+            let guard = daemon_state.read().await;
+            guard.session.as_ref().map(|s| s.device_id.clone())
+        };
+        let ws_url = build_ws_url_with_device(
+            &api_base_url,
+            &hostname,
+            CURRENT_VERSION,
+            current_build(),
+            current_device_id.as_deref(),
+        );
         info!("Connecting to Cloudflare update push hub: {}", ws_url);
         match tokio_tungstenite::connect_async(&ws_url).await {
             Ok((ws_stream, _)) => {
@@ -240,6 +293,11 @@ async fn run_ws_push_loop(
 
                 loop {
                     tokio::select! {
+                        _ = reconnect_notify.notified() => {
+                            info!("Reconnecting push hub to refresh device_id binding");
+                            let _ = sink.close().await;
+                            break;
+                        }
                         _ = ping_interval.tick() => {
                             let ping_msg = serde_json::json!({ "type": "ping", "ts": unix_now() }).to_string();
                             if let Err(e) = sink.send(Message::Text(ping_msg.into())).await {
@@ -259,6 +317,13 @@ async fn run_ws_push_loop(
                                                 );
                                                 let _ = release_tx.send((rel, false));
                                             }
+                                        } else if msg.msg_type == "device_revoked" {
+                                            let reason = msg.reason.unwrap_or_else(|| "deleted".to_string());
+                                            warn!(
+                                                "Received instant device_revoked push (device_id={:?}, reason={})",
+                                                msg.device_id, reason
+                                            );
+                                            let _ = kick_tx.send(reason);
                                         }
                                     }
                                 }
@@ -291,8 +356,14 @@ async fn run_ws_push_loop(
             }
         }
 
-        tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
-        backoff_secs = (backoff_secs * 2).min(60);
+        tokio::select! {
+            _ = reconnect_notify.notified() => {
+                backoff_secs = 3;
+            }
+            _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {
+                backoff_secs = (backoff_secs * 2).min(60);
+            }
+        }
     }
 }
 

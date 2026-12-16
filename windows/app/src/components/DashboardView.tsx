@@ -32,11 +32,15 @@ interface DashboardViewProps {
 
 function formatLastSeen(
   ts: number,
+  isOffline: boolean | undefined,
   t: (key: MessageKey, vars?: Record<string, string | number>) => string,
 ): { label: string; isOnline: boolean } {
+  if (isOffline) {
+    return { label: t("offline"), isOnline: false };
+  }
   const nowSec = Math.floor(Date.now() / 1000);
   const diff = Math.max(0, nowSec - ts);
-  if (diff <= 90) {
+  if (diff <= 300) {
     return { label: t("online"), isOnline: true };
   }
   if (diff < 3600) {
@@ -338,13 +342,13 @@ export function DashboardView({
         <div className="device-grid">
           {devices.map((dev, idx) => {
             const isSelf = isSelfDevice(dev);
-            const seen = formatLastSeen(dev.last_seen_at, t);
+            const seen = formatLastSeen(dev.last_seen_at, dev.is_offline, t);
             const peer =
               (dev.virtual_ip ? peerByIp.get(dev.virtual_ip) : undefined) ??
               peerByHostname.get(dev.hostname.toLowerCase()) ??
               peerByHostname.get(dev.device_name.toLowerCase());
             const lanPeer = lanPeerById.get(dev.id);
-            const online = isSelf || Boolean(peer) || Boolean(lanPeer) || seen.isOnline;
+            const online = isSelf || (!dev.is_offline && (Boolean(peer) || Boolean(lanPeer) || seen.isOnline));
 
             return (
               <div

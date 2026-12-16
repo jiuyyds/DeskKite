@@ -82,6 +82,19 @@ pub enum IpcRequest {
         password: String,
         device_name: Option<String>,
     },
+    SetPasswordWithOtp {
+        code: String,
+        new_password: String,
+    },
+    ChangePassword {
+        old_password: String,
+        new_password: String,
+    },
+    ResetPasswordWithOtp {
+        email: String,
+        code: String,
+        new_password: String,
+    },
     Logout,
     ListDevices,
     RenameDevice {

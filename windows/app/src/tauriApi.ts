@@ -100,6 +100,12 @@ export const api = {
     invoke<DaemonStatus>("login_with_password", { email, password, deviceName }),
   registerWithPassword: (email: string, password: string, deviceName: string | null) =>
     invoke<DaemonStatus>("register_with_password", { email, password, deviceName }),
+  setPasswordWithOtp: (code: string, newPassword: string) =>
+    invoke<DaemonStatus>("set_password_with_otp", { code, newPassword }),
+  changePassword: (oldPassword: string, newPassword: string) =>
+    invoke<void>("change_password", { oldPassword, newPassword }),
+  resetPasswordWithOtp: (email: string, code: string, newPassword: string) =>
+    invoke<void>("reset_password_with_otp", { email, code, newPassword }),
   logout: () => invoke<void>("logout"),
   listDevices: () => invoke<DeviceRecord[]>("list_devices"),
   renameDevice: (deviceId: string, deviceName: string) =>

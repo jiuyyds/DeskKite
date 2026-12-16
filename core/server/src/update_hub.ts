@@ -26,13 +26,23 @@ export class UpdateHub extends DurableObject<Env> {
     const version = (url.searchParams.get("version") || "0.0.0").slice(0, 32);
     const build = Number(url.searchParams.get("build") || "0") || 0;
     const hostname = (url.searchParams.get("hostname") || "unknown").slice(0, 64);
+    const deviceId = (url.searchParams.get("device_id") || "").trim().slice(0, 128);
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
     const tag = `${platform}:${arch}`;
-    this.ctx.acceptWebSocket(server, [tag]);
-    server.serializeAttachment({ platform, arch, version, build, hostname, connectedAt: Date.now() });
+    const tags = deviceId ? [tag, `device:${deviceId}`] : [tag];
+    this.ctx.acceptWebSocket(server, tags);
+    server.serializeAttachment({
+      platform,
+      arch,
+      version,
+      build,
+      hostname,
+      deviceId: deviceId || undefined,
+      connectedAt: Date.now(),
+    });
 
     const online = this.ctx.getWebSockets().length;
     try {
@@ -93,6 +103,31 @@ export class UpdateHub extends DurableObject<Env> {
       } catch {
         try {
           ws.close(1011, "send failed");
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return delivered;
+  }
+
+  async kickDevice(deviceId: string, reason = "deleted"): Promise<number> {
+    const cleanId = deviceId.trim();
+    if (!cleanId) return 0;
+    const payload = JSON.stringify({
+      type: "device_revoked",
+      device_id: cleanId,
+      reason,
+    });
+    const sockets = this.ctx.getWebSockets(`device:${cleanId}`);
+    let delivered = 0;
+    for (const ws of sockets) {
+      try {
+        ws.send(payload);
+        delivered += 1;
+      } catch {
+        try {
+          ws.close(1011, "kick failed");
         } catch {
           // ignore
         }

@@ -16,7 +16,7 @@ use std::ffi::OsString;
 use std::sync::Arc;
 use std::time::Duration;
 
-use freedesk_core::api::ApiClient;
+use freedesk_core::api::{ApiClient, ApiError};
 use freedesk_core::lan::LanConsentManager;
 use tokio::sync::{mpsc, Mutex, Notify, RwLock};
 use tracing::{error, info, warn};
@@ -27,12 +27,13 @@ use windows_service::service_control_handler::{self, ServiceControlHandlerResult
 use windows_service::{define_windows_service, service_dispatcher};
 
 use crate::capture_agent_supervisor::CaptureAgentSupervisor;
-use crate::credentials::{default_session_path, load_session, save_session};
+use crate::credentials::{clear_session, default_session_path, load_session, save_session};
 use crate::display::probe_active_displays;
 use crate::easytier::EasyTierManager;
 use crate::host_gateway::{disconnect_capture_agent, probe_capture_health, run_host_gateway};
 use crate::ipc_server::{
-    run_named_pipe_server, start_account_mesh_if_possible, DaemonContext, DaemonState,
+    force_local_logout, refresh_daemon_access_token, run_named_pipe_server,
+    start_account_mesh_if_possible, DaemonContext, DaemonState,
 };
 use crate::lan_discovery::run_lan_discovery;
 use crate::lan_network::{collect_lan_ip_strings, load_or_create_machine_id};
@@ -229,8 +230,15 @@ async fn run_daemon_loop(
                 info!("Restored session for {}", refreshed.user.email);
                 stored.refresh_token = refreshed.refresh_token;
                 stored.mesh = refreshed.mesh;
+                stored.has_password = refreshed.user.has_password;
                 let _ = save_session(&default_session_path(), stored);
                 access_token = Some(refreshed.access_token);
+            }
+            Err(ApiError::Remote { status: 401, message, .. }) => {
+                warn!("Saved session rejected on startup (401: {message}); clearing local session");
+                let _ = clear_session(&default_session_path());
+                session = None;
+                set_keep_awake(false);
             }
             Err(e) => {
                 warn!("Saved refresh token could not be refreshed on startup: {e}");
@@ -263,8 +271,9 @@ async fn run_daemon_loop(
         easytier_error: None,
     }));
 
+    let (kick_tx, mut kick_rx) = mpsc::unbounded_channel::<String>();
     let (updater, updater_handles) =
-        updater::spawn_updater(api_for_updater, Arc::clone(&state), is_service_mode);
+        updater::spawn_updater(api_for_updater, Arc::clone(&state), is_service_mode, kick_tx);
 
     let easy = Arc::new(Mutex::new(EasyTierManager::new(
         paths.easytier_core.clone(),
@@ -420,15 +429,24 @@ async fn run_daemon_loop(
         }
     });
 
-    // Periodic cloud heartbeat when logged in
-    let hb_state = Arc::clone(&state);
+    // Real-time kick listener: when this device is deleted on the server, immediately log out.
+    let kick_ctx = ctx.clone();
+    let kick_handle = tokio::spawn(async move {
+        while let Some(reason) = kick_rx.recv().await {
+            warn!("Executing immediate forced logout due to server kick ({reason})");
+            force_local_logout(&kick_ctx, false).await;
+        }
+    });
+
+    // Periodic cloud heartbeat when logged in (immediate sync on startup, then every 2 minutes)
+    let hb_ctx = ctx.clone();
     let hb_updater = updater.clone();
     let hb_handle = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(30));
+        let mut interval = tokio::time::interval(Duration::from_secs(120));
         loop {
             interval.tick().await;
             let (api, token, dev_id, vip, lan_ips) = {
-                let guard = hb_state.read().await;
+                let guard = hb_ctx.state.read().await;
                 (
                     guard.api.clone(),
                     guard.access_token.clone(),
@@ -437,19 +455,39 @@ async fn run_daemon_loop(
                     guard.lan_ips.clone(),
                 )
             };
-            if let (Some(token), Some(dev_id)) = (token, dev_id) {
-                match api
-                    .heartbeat_with_lan(&token, &dev_id, vip.as_deref(), &lan_ips)
-                    .await
-                {
-                    Ok(resp) => {
-                        if let Some(rel) = resp.latest_release {
-                            hb_updater.notify_release(rel);
-                        }
+            let Some(dev_id) = dev_id else {
+                continue;
+            };
+            let token = match token {
+                Some(t) => t,
+                None => match refresh_daemon_access_token(&hb_ctx).await {
+                    Ok(fresh) => fresh,
+                    Err(_) => continue,
+                },
+            };
+
+            let mut res = api
+                .heartbeat_with_lan(&token, &dev_id, vip.as_deref(), &lan_ips)
+                .await;
+            if matches!(res, Err(ApiError::Remote { status: 401, .. })) {
+                if let Ok(fresh) = refresh_daemon_access_token(&hb_ctx).await {
+                    res = api
+                        .heartbeat_with_lan(&fresh, &dev_id, vip.as_deref(), &lan_ips)
+                        .await;
+                }
+            }
+            match res {
+                Ok(resp) => {
+                    if let Some(rel) = resp.latest_release {
+                        hb_updater.notify_release(rel);
                     }
-                    Err(e) => {
-                        warn!("heartbeat failed: {e}");
-                    }
+                }
+                Err(ApiError::Remote { status: 404, message, .. }) => {
+                    warn!("Device removed on cloud server (404: {message}); forcing local logout");
+                    force_local_logout(&hb_ctx, false).await;
+                }
+                Err(e) => {
+                    warn!("heartbeat failed: {e}");
                 }
             }
         }
@@ -464,10 +502,30 @@ async fn run_daemon_loop(
         }
     }
 
+    // Notify cloud server that this device is going offline on graceful shutdown
+    {
+        let (api, token, dev_id) = {
+            let guard = state.read().await;
+            (
+                guard.api.clone(),
+                guard.access_token.clone(),
+                guard.session.as_ref().map(|s| s.device_id.clone()),
+            )
+        };
+        if let (Some(tok), Some(id)) = (token, dev_id) {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                api.device_offline(&tok, &id),
+            )
+            .await;
+        }
+    }
+
     pipe_handle.abort();
     gw_handle.abort();
     lan_handle.abort();
     mesh_handle.abort();
+    kick_handle.abort();
     hb_handle.abort();
     for h in updater_handles {
         h.abort();

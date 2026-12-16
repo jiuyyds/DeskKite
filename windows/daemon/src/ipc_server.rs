@@ -3,7 +3,10 @@ use std::ptr::null_mut;
 use std::sync::Arc;
 use std::time::Instant;
 
-use freedesk_core::api::{ApiClient, AuthSessionResponse, PatchDeviceRequest, RegisterDeviceRequest};
+use freedesk_core::api::{
+    derive_stable_device_id, ApiClient, ApiError, AuthSessionResponse, PatchDeviceRequest,
+    RegisterDeviceRequest,
+};
 use freedesk_core::lan::{LanConsentManager, LanPeer};
 use freedesk_core::mesh::derive_deterministic_ipv4;
 use freedesk_core::model::MeshPeerStatus;
@@ -72,6 +75,7 @@ impl DaemonState {
                     Some(freedesk_core::api::UserInfo {
                         id: s.user_id.clone(),
                         email: s.email.clone(),
+                        has_password: s.has_password,
                         created_at: 0,
                     }),
                     Some(s.device_id.clone()),
@@ -283,6 +287,88 @@ pub async fn run_named_pipe_server(ctx: DaemonContext) -> Result<(), String> {
     }
 }
 
+pub async fn force_local_logout(ctx: &DaemonContext, notify_server_offline: bool) {
+    disconnect_capture_agent().await;
+    {
+        let mut easy = ctx.easy.lock().await;
+        easy.stop().await;
+    }
+    let (api, access_token, rt, dev_id) = {
+        let guard = ctx.state.read().await;
+        (
+            guard.api.clone(),
+            guard.access_token.clone(),
+            guard.session.as_ref().map(|s| s.refresh_token.clone()),
+            guard.session.as_ref().map(|s| s.device_id.clone()),
+        )
+    };
+    if notify_server_offline {
+        if let (Some(tok), Some(id)) = (access_token.as_deref(), dev_id.as_deref()) {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                api.device_offline(tok, id),
+            )
+            .await;
+        }
+        if let Some(token) = rt.as_deref() {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                api.logout_device(token, dev_id.as_deref()),
+            )
+            .await;
+        }
+    }
+    let _ = clear_session(&default_session_path());
+    {
+        let mut guard = ctx.state.write().await;
+        guard.session = None;
+        guard.access_token = None;
+        guard.virtual_ip = None;
+        guard.mesh_peers.clear();
+        guard.active_mesh_secret = None;
+        guard.active_pairing_code = None;
+        guard.lan_consent.revoke_active_grant();
+        guard.active_controlled_by = None;
+        guard.controlled_since = None;
+        guard.active_controlling = None;
+    }
+    set_keep_awake(false);
+    ctx.updater.reconnect_push();
+}
+
+pub async fn refresh_daemon_access_token(ctx: &DaemonContext) -> Result<String, String> {
+    let (api, rt) = {
+        let guard = ctx.state.read().await;
+        (
+            guard.api.clone(),
+            guard.session.as_ref().map(|s| s.refresh_token.clone()),
+        )
+    };
+    let Some(rt) = rt else {
+        return Err("Not logged in".to_string());
+    };
+    match api.refresh(&rt).await {
+        Ok(refreshed) => {
+            let new_access = refreshed.access_token.clone();
+            let mut guard = ctx.state.write().await;
+            guard.access_token = Some(new_access.clone());
+            if let Some(ref mut s) = guard.session {
+                s.refresh_token = refreshed.refresh_token;
+                s.mesh = refreshed.mesh;
+                s.has_password = refreshed.user.has_password;
+                let _ = save_session(&default_session_path(), s);
+            }
+            Ok(new_access)
+        }
+        Err(ApiError::Remote { status: 401, message, .. }) => {
+            warn!("Refresh token rejected (401); forcing local logout: {message}");
+            force_local_logout(ctx, false).await;
+            Err(message)
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 async fn complete_auth_session(
     ctx: &DaemonContext,
     api: ApiClient,
@@ -292,7 +378,8 @@ async fn complete_auth_session(
     hostname: String,
 ) -> IpcResponse {
     let lan_ips = collect_lan_ip_strings();
-    if let Err(e) = api
+    let machine_id = { ctx.state.read().await.local_machine_id.clone() };
+    let registered = match api
         .register_device(
             &auth.access_token,
             &RegisterDeviceRequest {
@@ -301,6 +388,7 @@ async fn complete_auth_session(
                 hostname,
                 os: freedesk_core::api::PLATFORM.into(),
                 device_pubkey: None,
+                machine_id: Some(machine_id),
                 virtual_ip: None,
                 lan_ips: lan_ips.clone(),
                 allow_remote: true,
@@ -309,17 +397,21 @@ async fn complete_auth_session(
         )
         .await
     {
-        return IpcResponse::Error {
-            code: "DEVICE_REGISTER_FAILED".to_string(),
-            message: e.to_string(),
-        };
-    }
+        Ok(dev) => dev,
+        Err(e) => {
+            return IpcResponse::Error {
+                code: "DEVICE_REGISTER_FAILED".to_string(),
+                message: e.to_string(),
+            };
+        }
+    };
 
+    let final_device_id = registered.id;
     let lan_discoverable = ctx.state.read().await.lan_discoverable;
     let stored = StoredSession {
         email: auth.user.email.clone(),
         user_id: auth.user.id.clone(),
-        device_id,
+        device_id: final_device_id.clone(),
         device_name,
         refresh_token: auth.refresh_token,
         mesh: auth.mesh,
@@ -327,6 +419,7 @@ async fn complete_auth_session(
         keep_awake: true,
         prefer_virtual_display: false,
         lan_discoverable,
+        has_password: auth.user.has_password,
     };
 
     if let Err(e) = save_session(&default_session_path(), &stored) {
@@ -334,14 +427,20 @@ async fn complete_auth_session(
     }
     set_keep_awake(true);
 
+    let access_tok = auth.access_token.clone();
     let status = {
         let mut guard = ctx.state.write().await;
         guard.access_token = Some(auth.access_token);
         guard.session = Some(stored);
-        guard.lan_ips = lan_ips;
+        guard.lan_ips = lan_ips.clone();
         guard.to_status()
     };
 
+    // Immediately sync online state to cloud & bind UpdateHub WebSocket to our device_id.
+    ctx.updater.reconnect_push();
+    let _ = api
+        .heartbeat_with_lan(&access_tok, &final_device_id, None, &lan_ips)
+        .await;
     start_account_mesh_if_possible(ctx).await;
     IpcResponse::Status { status }
 }
@@ -488,12 +587,15 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             code,
             device_name,
         } => {
-            let api = { ctx.state.read().await.api.clone() };
+            let (api, machine_id) = {
+                let guard = ctx.state.read().await;
+                (guard.api.clone(), guard.local_machine_id.clone())
+            };
             let hostname = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WINDOWS-PC".into());
             let dev_name = device_name
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| hostname.clone());
-            let device_id = uuid::Uuid::new_v4().to_string();
+            let device_id = derive_stable_device_id(&machine_id, &email);
 
             match api.verify_email_otp(&email, &code, Some(&device_id)).await {
                 Ok(auth) => complete_auth_session(ctx, api, auth, device_id, dev_name, hostname).await,
@@ -508,12 +610,15 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             password,
             device_name,
         } => {
-            let api = { ctx.state.read().await.api.clone() };
+            let (api, machine_id) = {
+                let guard = ctx.state.read().await;
+                (guard.api.clone(), guard.local_machine_id.clone())
+            };
             let hostname = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WINDOWS-PC".into());
             let dev_name = device_name
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| hostname.clone());
-            let device_id = uuid::Uuid::new_v4().to_string();
+            let device_id = derive_stable_device_id(&machine_id, &email);
 
             match api.register(&email, &password).await {
                 Ok(auth) => complete_auth_session(ctx, api, auth, device_id, dev_name, hostname).await,
@@ -528,12 +633,15 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             password,
             device_name,
         } => {
-            let api = { ctx.state.read().await.api.clone() };
+            let (api, machine_id) = {
+                let guard = ctx.state.read().await;
+                (guard.api.clone(), guard.local_machine_id.clone())
+            };
             let hostname = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WINDOWS-PC".into());
             let dev_name = device_name
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| hostname.clone());
-            let device_id = uuid::Uuid::new_v4().to_string();
+            let device_id = derive_stable_device_id(&machine_id, &email);
 
             match api.login(&email, &password, Some(&device_id)).await {
                 Ok(auth) => complete_auth_session(ctx, api, auth, device_id, dev_name, hostname).await,
@@ -543,34 +651,114 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
                 },
             }
         }
-        IpcRequest::Logout => {
-            disconnect_capture_agent().await;
-            {
-                let mut easy = ctx.easy.lock().await;
-                easy.stop().await;
-            }
-            let (api, rt) = {
+        IpcRequest::SetPasswordWithOtp { code, new_password } => {
+            let (api, token) = {
                 let guard = ctx.state.read().await;
-                (
-                    guard.api.clone(),
-                    guard.session.as_ref().map(|s| s.refresh_token.clone()),
-                )
+                (guard.api.clone(), guard.access_token.clone())
             };
-            if let Some(token) = rt {
-                let _ = api.logout(&token).await;
+            let Some(mut token) = token else {
+                return IpcResponse::Error {
+                    code: "UNAUTHORIZED".to_string(),
+                    message: "Not logged in".to_string(),
+                };
+            };
+            let mut res = api.set_password_with_otp(&token, &code, &new_password).await;
+            if matches!(res, Err(ApiError::Remote { status: 401, .. })) {
+                if let Ok(fresh) = refresh_daemon_access_token(ctx).await {
+                    token = fresh;
+                    res = api.set_password_with_otp(&token, &code, &new_password).await;
+                }
             }
-            let _ = clear_session(&default_session_path());
-            let mut guard = ctx.state.write().await;
-            guard.session = None;
-            guard.access_token = None;
-            guard.virtual_ip = None;
-            guard.mesh_peers.clear();
-            guard.active_mesh_secret = None;
-            guard.active_pairing_code = None;
-            guard.lan_consent.revoke_active_grant();
-            guard.active_controlled_by = None;
-            guard.controlled_since = None;
-            guard.active_controlling = None;
+            match res {
+                Ok(user) => {
+                    let status = {
+                        let mut guard = ctx.state.write().await;
+                        if let Some(ref mut s) = guard.session {
+                            s.has_password = user.has_password;
+                            let _ = save_session(&default_session_path(), s);
+                        }
+                        guard.to_status()
+                    };
+                    IpcResponse::Status { status }
+                }
+                Err(e) => IpcResponse::Error {
+                    code: "SET_PASSWORD_FAILED".to_string(),
+                    message: e.to_string(),
+                },
+            }
+        }
+        IpcRequest::ChangePassword {
+            old_password,
+            new_password,
+        } => {
+            let (api, token) = {
+                let guard = ctx.state.read().await;
+                (guard.api.clone(), guard.access_token.clone())
+            };
+            let Some(mut token) = token else {
+                return IpcResponse::Error {
+                    code: "UNAUTHORIZED".to_string(),
+                    message: "Not logged in".to_string(),
+                };
+            };
+            let mut res = api
+                .change_password(&token, &old_password, &new_password)
+                .await;
+            if matches!(res, Err(ApiError::Remote { status: 401, ref code, .. }) if code == "UNAUTHORIZED")
+            {
+                if let Ok(fresh) = refresh_daemon_access_token(ctx).await {
+                    token = fresh;
+                    res = api
+                        .change_password(&token, &old_password, &new_password)
+                        .await;
+                }
+            }
+            match res {
+                Ok(user) => {
+                    let status = {
+                        let mut guard = ctx.state.write().await;
+                        if let Some(ref mut s) = guard.session {
+                            s.has_password = user.has_password;
+                            let _ = save_session(&default_session_path(), s);
+                        }
+                        guard.to_status()
+                    };
+                    IpcResponse::Status { status }
+                }
+                Err(e) => IpcResponse::Error {
+                    code: "CHANGE_PASSWORD_FAILED".to_string(),
+                    message: e.to_string(),
+                },
+            }
+        }
+        IpcRequest::ResetPasswordWithOtp {
+            email,
+            code,
+            new_password,
+        } => {
+            let api = { ctx.state.read().await.api.clone() };
+            match api
+                .reset_password_with_otp(&email, &code, &new_password)
+                .await
+            {
+                Ok(()) => {
+                    let mut guard = ctx.state.write().await;
+                    if let Some(ref mut s) = guard.session {
+                        if s.email.eq_ignore_ascii_case(email.trim()) {
+                            s.has_password = true;
+                            let _ = save_session(&default_session_path(), s);
+                        }
+                    }
+                    IpcResponse::Ok
+                }
+                Err(e) => IpcResponse::Error {
+                    code: "RESET_PASSWORD_FAILED".to_string(),
+                    message: e.to_string(),
+                },
+            }
+        }
+        IpcRequest::Logout => {
+            force_local_logout(ctx, true).await;
             IpcResponse::Ok
         }
         IpcRequest::ListDevices => {
@@ -578,13 +766,20 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
                 let guard = ctx.state.read().await;
                 (guard.api.clone(), guard.access_token.clone())
             };
-            let Some(token) = token else {
+            let Some(mut token) = token else {
                 return IpcResponse::Error {
                     code: "UNAUTHORIZED".to_string(),
                     message: "Not logged in".to_string(),
                 };
             };
-            match api.list_devices(&token).await {
+            let mut res = api.list_devices(&token).await;
+            if matches!(res, Err(ApiError::Remote { status: 401, .. })) {
+                if let Ok(fresh) = refresh_daemon_access_token(ctx).await {
+                    token = fresh;
+                    res = api.list_devices(&token).await;
+                }
+            }
+            match res {
                 Ok(devices) => IpcResponse::Devices { devices },
                 Err(e) => IpcResponse::Error {
                     code: "LIST_DEVICES_FAILED".to_string(),
@@ -600,23 +795,24 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
                 let guard = ctx.state.read().await;
                 (guard.api.clone(), guard.access_token.clone())
             };
-            let Some(token) = token else {
+            let Some(mut token) = token else {
                 return IpcResponse::Error {
                     code: "UNAUTHORIZED".to_string(),
                     message: "Not logged in".to_string(),
                 };
             };
-            match api
-                .patch_device(
-                    &token,
-                    &device_id,
-                    &PatchDeviceRequest {
-                        device_name: Some(device_name),
-                        ..Default::default()
-                    },
-                )
-                .await
-            {
+            let req_body = PatchDeviceRequest {
+                device_name: Some(device_name),
+                ..Default::default()
+            };
+            let mut res = api.patch_device(&token, &device_id, &req_body).await;
+            if matches!(res, Err(ApiError::Remote { status: 401, .. })) {
+                if let Ok(fresh) = refresh_daemon_access_token(ctx).await {
+                    token = fresh;
+                    res = api.patch_device(&token, &device_id, &req_body).await;
+                }
+            }
+            match res {
                 Ok(_) => IpcResponse::Ok,
                 Err(e) => IpcResponse::Error {
                     code: "RENAME_DEVICE_FAILED".to_string(),
@@ -629,13 +825,20 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
                 let guard = ctx.state.read().await;
                 (guard.api.clone(), guard.access_token.clone())
             };
-            let Some(token) = token else {
+            let Some(mut token) = token else {
                 return IpcResponse::Error {
                     code: "UNAUTHORIZED".to_string(),
                     message: "Not logged in".to_string(),
                 };
             };
-            match api.delete_device(&token, &device_id).await {
+            let mut res = api.delete_device(&token, &device_id).await;
+            if matches!(res, Err(ApiError::Remote { status: 401, .. })) {
+                if let Ok(fresh) = refresh_daemon_access_token(ctx).await {
+                    token = fresh;
+                    res = api.delete_device(&token, &device_id).await;
+                }
+            }
+            match res {
                 Ok(_) => IpcResponse::Ok,
                 Err(e) => IpcResponse::Error {
                     code: "DELETE_DEVICE_FAILED".to_string(),

@@ -40,6 +40,7 @@ function MainApp() {
   const lastNoticedController = useRef<string | null>(null);
   const lastConsentReqId = useRef<string | null>(null);
   const lastTrayStateRef = useRef<"standing" | "rearing" | "galloping" | null>(null);
+  const wasLoggedInRef = useRef<boolean>(false);
 
   const loadAll = useCallback(async () => {
     try {
@@ -111,6 +112,15 @@ function MainApp() {
   }, [boot?.status.pending_lan_request]);
 
   useEffect(() => {
+    const nowLoggedIn = Boolean(boot?.status.logged_in);
+    if (wasLoggedInRef.current && !nowLoggedIn) {
+      setDevices([]);
+      void api.disconnectSession().catch(() => {});
+    }
+    wasLoggedInRef.current = nowLoggedIn;
+  }, [boot?.status.logged_in]);
+
+  useEffect(() => {
     const isStreaming = Boolean(
       boot?.status.active_controlling || boot?.status.active_controlled_by,
     );
@@ -124,7 +134,8 @@ function MainApp() {
         (d) =>
           d.id !== selfId &&
           d.allow_remote &&
-          nowSec - d.last_seen_at <= 90,
+          !d.is_offline &&
+          nowSec - d.last_seen_at <= 300,
       );
       const hasOnlineLanPeer = (boot.status.lan_peers ?? []).some(
         (p) => p.allow_remote && !p.busy,

@@ -279,6 +279,28 @@ const MESSAGES = {
     lanConsentSecurityNote: "同意后仅生成本次有效的一次性会话密钥，断开连接立即失效，本地键鼠可随时接管。",
     lanConsentReject: "拒绝",
     lanConsentApprove: "同意控制",
+    pwdForgot: "忘记密码",
+    pwdOldLabel: "旧密码",
+    pwdOldPlaceholder: "输入当前旧密码",
+    pwdNewLabel: "新密码（至少 8 位）",
+    pwdNewPlaceholder: "输入新密码（至少 8 位）",
+    pwdConfirmLabel: "确认新密码",
+    pwdConfirmPlaceholder: "再次输入新密码",
+    pwdMismatch: "两次输入的密码不一致",
+    pwdTooShort: "密码长度至少需要 8 位",
+    pwdResetBtn: "验证并重置密码",
+    pwdResetSuccess: "密码重置成功，请使用新密码登录",
+    pwdSectionTitle: "登录密码",
+    pwdSetDesc: "当前账号通过邮箱验证码注册，尚未设置密码。重新验证邮箱验证码后即可设置登录密码。",
+    pwdChangeDesc: "修改密码需验证旧密码；如忘记旧密码，可使用邮箱验证码找回重置。",
+    pwdSetBtn: "设置登录密码",
+    pwdChangeBtn: "修改密码",
+    pwdSetSuccess: "登录密码已设置成功",
+    pwdChangeSuccess: "密码修改成功",
+    pwdForgotLink: "忘记旧密码？用邮箱验证码重置",
+    pwdBackToChange: "返回旧密码修改",
+    pwdNotSetBadge: "未设置密码",
+    pwdConfiguredBadge: "已设置密码",
   },
   "zh-TW": {
     loading: "正在連線 SteedDesk...",
@@ -809,6 +831,28 @@ const MESSAGES = {
     lanConsentSecurityNote: "Approval issues a single-use session key valid only for this session and revoked on disconnect.",
     lanConsentReject: "Reject",
     lanConsentApprove: "Approve",
+    pwdForgot: "Forgot Password",
+    pwdOldLabel: "Current Password",
+    pwdOldPlaceholder: "Enter current password",
+    pwdNewLabel: "New Password (at least 8 chars)",
+    pwdNewPlaceholder: "Enter new password (min 8 chars)",
+    pwdConfirmLabel: "Confirm New Password",
+    pwdConfirmPlaceholder: "Re-enter new password",
+    pwdMismatch: "Passwords do not match",
+    pwdTooShort: "Password must be at least 8 characters",
+    pwdResetBtn: "Verify & Reset Password",
+    pwdResetSuccess: "Password reset successfully. Please sign in with your new password.",
+    pwdSectionTitle: "Account Password",
+    pwdSetDesc: "This account was created via email OTP and has no password yet. Verify a fresh email code to set one.",
+    pwdChangeDesc: "Enter your current password to change it, or reset via email OTP if forgotten.",
+    pwdSetBtn: "Set Password",
+    pwdChangeBtn: "Change Password",
+    pwdSetSuccess: "Password set successfully",
+    pwdChangeSuccess: "Password updated successfully",
+    pwdForgotLink: "Forgot current password? Reset via email OTP",
+    pwdBackToChange: "Back to change with current password",
+    pwdNotSetBadge: "No password set",
+    pwdConfiguredBadge: "Password set",
   },
   ja: {
     loading: "SteedDesk に接続中...",
@@ -2199,8 +2243,9 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
 
   const t = useCallback(
     (key: MessageKey, vars?: Record<string, string | number>): string => {
-      const dict = MESSAGES[locale] ?? MESSAGES["zh-CN"];
-      let template: string = dict[key] ?? MESSAGES["en"][key] ?? MESSAGES["zh-CN"][key];
+      const dict: Partial<Record<MessageKey, string>> = MESSAGES[locale] ?? MESSAGES["zh-CN"];
+      const enDict: Partial<Record<MessageKey, string>> = MESSAGES["en"];
+      let template: string = dict[key] ?? enDict[key] ?? MESSAGES["zh-CN"][key];
       if (vars) {
         for (const [k, v] of Object.entries(vars)) {
           template = template.replace(new RegExp(`\\{${k}\\}`, "g"), String(v));

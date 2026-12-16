@@ -26,7 +26,7 @@ export const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = {
   otpCooldownSeconds: 60,
   otpMaxAttempts: 5,
   pairingTtlSeconds: 900,
-  deviceOnlineThresholdSeconds: 180,
+  deviceOnlineThresholdSeconds: 300,
   maxLanIpsPerDevice: 8,
   allowRegistration: true,
   allowTempPairing: true,

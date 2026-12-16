@@ -176,14 +176,17 @@ impl AppState {
         &self,
         auth: AuthSessionResponse,
         device_id: String,
+        machine_id: String,
         device_name: String,
         hostname: String,
     ) -> Result<DaemonStatus, String> {
-        self.api
+        let registered = self
+            .api
             .register_device(
                 &auth.access_token,
                 &RegisterDeviceRequest {
                     id: Some(device_id.clone()),
+                    machine_id: Some(machine_id),
                     device_name,
                     hostname,
                     os: freedesk_core::api::PLATFORM.into(),
@@ -202,7 +205,7 @@ impl AppState {
             access_token: auth.access_token,
             refresh_token: auth.refresh_token,
             user: auth.user,
-            device_id,
+            device_id: registered.id,
             allow_remote: true,
             keep_awake: true,
             prefer_virtual_display: false,
@@ -313,14 +316,15 @@ async fn login_with_otp(
     let dev_name = device_name
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| hostname.clone());
-    let device_id = uuid::Uuid::new_v4().to_string();
+    let machine_id = local_machine_fingerprint();
+    let device_id = freedesk_core::api::derive_stable_device_id(&machine_id, &email);
     let auth = state
         .api
         .verify_email_otp(&email, &code, Some(&device_id))
         .await
         .map_err(|e| e.to_string())?;
     state
-        .save_fallback_auth(auth, device_id, dev_name, hostname)
+        .save_fallback_auth(auth, device_id, machine_id, dev_name, hostname)
         .await
 }
 
@@ -347,14 +351,15 @@ async fn login_with_password(
     let dev_name = device_name
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| hostname.clone());
-    let device_id = uuid::Uuid::new_v4().to_string();
+    let machine_id = local_machine_fingerprint();
+    let device_id = freedesk_core::api::derive_stable_device_id(&machine_id, &email);
     let auth = state
         .api
         .login(&email, &password, Some(&device_id))
         .await
         .map_err(|e| e.to_string())?;
     state
-        .save_fallback_auth(auth, device_id, dev_name, hostname)
+        .save_fallback_auth(auth, device_id, machine_id, dev_name, hostname)
         .await
 }
 
@@ -381,15 +386,112 @@ async fn register_with_password(
     let dev_name = device_name
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| hostname.clone());
-    let device_id = uuid::Uuid::new_v4().to_string();
+    let machine_id = local_machine_fingerprint();
+    let device_id = freedesk_core::api::derive_stable_device_id(&machine_id, &email);
     let auth = state
         .api
         .register(&email, &password)
         .await
         .map_err(|e| e.to_string())?;
     state
-        .save_fallback_auth(auth, device_id, dev_name, hostname)
+        .save_fallback_auth(auth, device_id, machine_id, dev_name, hostname)
         .await
+}
+
+#[tauri::command]
+async fn set_password_with_otp(
+    code: String,
+    new_password: String,
+    state: State<'_, AppState>,
+) -> Result<DaemonStatus, String> {
+    match pipe_client::send_request(&IpcRequest::SetPasswordWithOtp {
+        code: code.clone(),
+        new_password: new_password.clone(),
+    })
+    .await
+    {
+        Ok(IpcResponse::Status { status }) => return Ok(status),
+        Ok(IpcResponse::Error { message, .. }) => return Err(message),
+        _ => {}
+    }
+
+    let token = {
+        let guard = state.fallback.read().await;
+        guard
+            .as_ref()
+            .map(|s| s.access_token.clone())
+            .ok_or_else(|| "Not logged in".to_string())?
+    };
+    state
+        .api
+        .set_password_with_otp(&token, &code, &new_password)
+        .await
+        .map_err(|e| e.to_string())?;
+    {
+        let mut guard = state.fallback.write().await;
+        if let Some(ref mut s) = *guard {
+            s.user.has_password = true;
+        }
+    }
+    Ok(state.fallback_status().await)
+}
+
+#[tauri::command]
+async fn change_password(
+    old_password: String,
+    new_password: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    match pipe_client::send_request(&IpcRequest::ChangePassword {
+        old_password: old_password.clone(),
+        new_password: new_password.clone(),
+    })
+    .await
+    {
+        Ok(IpcResponse::Ok) => return Ok(()),
+        Ok(IpcResponse::Error { message, .. }) => return Err(message),
+        _ => {}
+    }
+
+    let token = {
+        let guard = state.fallback.read().await;
+        guard
+            .as_ref()
+            .map(|s| s.access_token.clone())
+            .ok_or_else(|| "Not logged in".to_string())?
+    };
+    state
+        .api
+        .change_password(&token, &old_password, &new_password)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn reset_password_with_otp(
+    email: String,
+    code: String,
+    new_password: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    match pipe_client::send_request(&IpcRequest::ResetPasswordWithOtp {
+        email: email.clone(),
+        code: code.clone(),
+        new_password: new_password.clone(),
+    })
+    .await
+    {
+        Ok(IpcResponse::Ok) => return Ok(()),
+        Ok(IpcResponse::Error { message, .. }) => return Err(message),
+        _ => {}
+    }
+
+    state
+        .api
+        .reset_password_with_otp(&email, &code, &new_password)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -397,14 +499,16 @@ async fn logout(state: State<'_, AppState>) -> Result<(), String> {
     if let Ok(IpcResponse::Ok) = pipe_client::send_request(&IpcRequest::Logout).await {
         return Ok(());
     }
-    let rt = {
+    let fb = {
         let mut guard = state.fallback.write().await;
-        let tok = guard.as_ref().map(|s| s.refresh_token.clone());
-        *guard = None;
-        tok
+        guard.take()
     };
-    if let Some(tok) = rt {
-        let _ = state.api.logout(&tok).await;
+    if let Some(s) = fb {
+        let _ = state.api.device_offline(&s.access_token, &s.device_id).await;
+        let _ = state
+            .api
+            .logout_device(&s.refresh_token, Some(&s.device_id))
+            .await;
     }
     Ok(())
 }
@@ -750,7 +854,12 @@ async fn start_remote_control(
     force_virtual_display: bool,
     state: State<'_, AppState>,
 ) -> Result<StreamConnectResult, String> {
-    let secret = match mesh_secret.filter(|s| !s.trim().is_empty()) {
+    let explicit_secret = mesh_secret.filter(|s| !s.trim().is_empty());
+    let is_same_account_connect = explicit_secret.is_none()
+        && expected_device_id.is_some()
+        && state.active_pairing.read().await.is_none();
+
+    let secret = match explicit_secret {
         Some(s) => s,
         None => {
             let active = state.active_pairing.read().await;
@@ -789,6 +898,31 @@ async fn start_remote_control(
     let (peers, controlled_by) = match pipe_client::send_request(&IpcRequest::GetStatus).await {
         Ok(IpcResponse::Status { status }) => {
             let is_loopback_target = virtual_ip.as_deref() == Some("127.0.0.1");
+            if is_same_account_connect && !is_loopback_target {
+                if !status.logged_in {
+                    return Err("当前设备登录状态已失效，请重新登录".to_string());
+                }
+                if let Some(ref self_id) = status.device_id {
+                    match pipe_client::send_request(&IpcRequest::ListDevices).await {
+                        Ok(IpcResponse::Devices { devices }) => {
+                            if !devices.iter().any(|d| &d.id == self_id) {
+                                let _ = pipe_client::send_request(&IpcRequest::Logout).await;
+                                return Err(
+                                    "当前设备已被账号移除，已自动退出登录，请重新登录".to_string(),
+                                );
+                            }
+                        }
+                        Ok(IpcResponse::Error { code, .. })
+                            if code == "UNAUTHORIZED" || code == "NOT_LOGGED_IN" =>
+                        {
+                            return Err(
+                                "当前设备登录状态已失效，请重新登录".to_string(),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
             if !is_loopback_target {
                 if let (Some(ref exp_id), Some(ref self_id)) = (&expected_device_id, &status.device_id) {
                     if exp_id == self_id {
@@ -1918,6 +2052,9 @@ pub fn run() {
             login_with_otp,
             login_with_password,
             register_with_password,
+            set_password_with_otp,
+            change_password,
+            reset_password_with_otp,
             logout,
             list_devices,
             rename_device,

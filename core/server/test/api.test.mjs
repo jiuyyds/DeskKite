@@ -299,6 +299,7 @@ async function main() {
     const meOtp = await req("/api/me", { token: otpVerify.json.access_token });
     assert.equal(meOtp.status, 200);
     assert.equal(meOtp.json.user.email, emailOtp);
+    assert.equal(meOtp.json.user.has_password, false);
   }
 
   // 12. Single-use 6-char alphanumeric pairing flow (no login required)
@@ -397,6 +398,134 @@ async function main() {
     body: { code: pCreate.json.code, controller_name: "Late" },
   });
   assert.equal(pJoinAfterDestroy.status, 404);
+
+  // 13. Device machine_id dedup (name overwrite), /offline, device delete -> refresh revocation, password change/reset
+  const emailC = `userc-${suffix}@example.com`;
+  const pwdC1 = "InitialPass123!";
+  const pwdC2 = "ChangedPass456!";
+  const pwdC3 = "ResetPass789!";
+  const regC = await req("/api/auth/register", {
+    method: "POST",
+    body: { email: emailC, password: pwdC1 },
+  });
+  assert.equal(regC.status, 201);
+  assert.equal(regC.json.user.has_password, true);
+
+  // Login bound to a specific device_id
+  const loginCDev = await req("/api/auth/login", {
+    method: "POST",
+    body: { email: emailC, password: pwdC1, device_id: `dev-c-${suffix}` },
+  });
+  assert.equal(loginCDev.status, 200);
+  const tokenC = loginCDev.json.access_token;
+  const rtC = loginCDev.json.refresh_token;
+
+  // Register device with machine_id and name "Old Name"
+  const regDev1 = await req("/api/devices/register", {
+    method: "POST",
+    token: tokenC,
+    body: {
+      id: `dev-c-${suffix}`,
+      machine_id: `win-guid-${suffix}`,
+      device_name: "Old Name",
+      hostname: "OFFICE-PC",
+      os: "windows",
+    },
+  });
+  assert.equal(regDev1.status, 201);
+  assert.equal(regDev1.json.device.device_name, "Old Name");
+  assert.equal(regDev1.json.device.is_offline, false);
+
+  // Re-register SAME machine_id with a different device_id and "New Name" -> must overwrite in-place, no duplicate
+  const regDev2 = await req("/api/devices/register", {
+    method: "POST",
+    token: tokenC,
+    body: {
+      id: `dev-c-other-${suffix}`,
+      machine_id: `win-guid-${suffix}`,
+      device_name: "New Name",
+      hostname: "OFFICE-PC",
+      os: "windows",
+    },
+  });
+  assert.equal(regDev2.status, 200);
+  assert.equal(regDev2.json.device.id, regDev1.json.device.id);
+  assert.equal(regDev2.json.device.device_name, "New Name");
+
+  const listC = await req("/api/devices", { token: tokenC });
+  assert.equal(listC.status, 200);
+  assert.equal(listC.json.devices.length, 1);
+  assert.equal(listC.json.devices[0].device_name, "New Name");
+
+  // Explicit offline signal sets is_offline = true; heartbeat clears it
+  const offRes = await req(`/api/devices/${regDev1.json.device.id}/offline`, {
+    method: "POST",
+    token: tokenC,
+  });
+  assert.equal(offRes.status, 200);
+  const listAfterOff = await req("/api/devices", { token: tokenC });
+  assert.equal(listAfterOff.json.devices[0].is_offline, true);
+
+  const hbBack = await req(`/api/devices/${regDev1.json.device.id}/heartbeat`, {
+    method: "POST",
+    token: tokenC,
+    body: { os: "windows", arch: "x64" },
+  });
+  assert.equal(hbBack.status, 200);
+  const listAfterHbBack = await req("/api/devices", { token: tokenC });
+  assert.equal(listAfterHbBack.json.devices[0].is_offline, false);
+
+  // Delete device -> refresh token bound to that device must be revoked (401)
+  const delC = await req(`/api/devices/${regDev1.json.device.id}`, {
+    method: "DELETE",
+    token: tokenC,
+  });
+  assert.equal(delC.status, 200);
+  const refreshRevoked = await req("/api/auth/refresh", {
+    method: "POST",
+    body: { refresh_token: rtC },
+  });
+  assert.equal(refreshRevoked.status, 401);
+
+  // Change password: wrong old password rejected, right old password accepted
+  const badChange = await req("/api/auth/password/change", {
+    method: "POST",
+    token: tokenC,
+    body: { old_password: "WrongOldPassword!", new_password: pwdC2 },
+  });
+  assert.equal(badChange.status, 401);
+
+  const okChange = await req("/api/auth/password/change", {
+    method: "POST",
+    token: tokenC,
+    body: { old_password: pwdC1, new_password: pwdC2 },
+  });
+  assert.equal(okChange.status, 200);
+
+  const loginAfterChange = await req("/api/auth/login", {
+    method: "POST",
+    body: { email: emailC, password: pwdC2 },
+  });
+  assert.equal(loginAfterChange.status, 200);
+
+  // Forgot password / reset via OTP (development mode)
+  if (health.json.environment === "development") {
+    const resetOtp = await req("/api/auth/otp/send", {
+      method: "POST",
+      body: { email: emailC },
+    });
+    assert.equal(resetOtp.status, 200);
+    const resetRes = await req("/api/auth/password/reset", {
+      method: "POST",
+      body: { email: emailC, code: resetOtp.json.dev_code, new_password: pwdC3 },
+    });
+    assert.equal(resetRes.status, 200);
+    const loginAfterReset = await req("/api/auth/login", {
+      method: "POST",
+      body: { email: emailC, password: pwdC3 },
+    });
+    assert.equal(loginAfterReset.status, 200);
+  }
 
   console.log("ALL API INTEGRATION TESTS PASSED.");
 }

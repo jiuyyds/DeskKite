@@ -381,7 +381,7 @@ export async function handleAdminRoutes(
       env.DB.prepare("SELECT COUNT(*) AS total FROM users").first<{ total: number }>(),
       env.DB.prepare(
         `SELECT COUNT(*) AS total,
-                SUM(CASE WHEN last_seen_at >= ? THEN 1 ELSE 0 END) AS online,
+                SUM(CASE WHEN COALESCE(is_offline, 0) = 0 AND last_seen_at >= ? THEN 1 ELSE 0 END) AS online,
                 SUM(CASE WHEN allow_remote = 1 THEN 1 ELSE 0 END) AS allow_remote
          FROM devices`,
       )
@@ -443,7 +443,7 @@ export async function handleAdminRoutes(
         "SELECT id, email, mesh_network_name, created_at FROM users ORDER BY created_at DESC LIMIT 50",
       ).all<{ id: string; email: string; mesh_network_name: string; created_at: number }>(),
       env.DB.prepare(
-        `SELECT id, user_id, device_name, hostname, os, virtual_ip, lan_ips, allow_remote, prefer_virtual_display, last_seen_at
+        `SELECT id, user_id, device_name, hostname, os, virtual_ip, lan_ips, allow_remote, prefer_virtual_display, COALESCE(is_offline, 0) AS is_offline, last_seen_at
          FROM devices ORDER BY last_seen_at DESC LIMIT 200`,
       ).all<DeviceRow>(),
     ]);
@@ -460,7 +460,7 @@ export async function handleAdminRoutes(
         lan_ips: parseStoredLanIps(d.lan_ips),
         allow_remote: d.allow_remote === 1,
         prefer_virtual_display: d.prefer_virtual_display === 1,
-        is_online: d.last_seen_at >= onlineCutoff,
+        is_online: d.is_offline !== 1 && d.last_seen_at >= onlineCutoff,
         last_seen_at: d.last_seen_at,
       });
       devicesByUser.set(d.user_id, list);
@@ -708,7 +708,7 @@ export async function handleAdminRoutes(
         env.DB.prepare(
           `SELECT u.id, u.email, u.mesh_network_name, u.mesh_network_secret, u.created_at,
                   (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id) AS device_count,
-                  (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id AND d.last_seen_at >= ?) AS online_device_count,
+                  (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id AND COALESCE(d.is_offline, 0) = 0 AND d.last_seen_at >= ?) AS online_device_count,
                   (SELECT COUNT(*) FROM refresh_tokens rt WHERE rt.user_id = u.id AND rt.expires_at > ?) AS session_count
            FROM users u
            ${whereSql}
@@ -749,7 +749,7 @@ export async function handleAdminRoutes(
             lan_ips: parseStoredLanIps(d.lan_ips),
             allow_remote: d.allow_remote === 1,
             prefer_virtual_display: d.prefer_virtual_display === 1,
-            is_online: d.last_seen_at >= onlineCutoff,
+            is_online: d.is_offline !== 1 && d.last_seen_at >= onlineCutoff,
             last_seen_at: d.last_seen_at,
             created_at: d.created_at,
           });
@@ -956,10 +956,10 @@ export async function handleAdminRoutes(
         binds.push(userIdFilter);
       }
       if (onlineFilter === "true" || onlineFilter === "1") {
-        where.push("d.last_seen_at >= ?");
+        where.push("COALESCE(d.is_offline, 0) = 0 AND d.last_seen_at >= ?");
         binds.push(onlineCutoff);
       } else if (onlineFilter === "false" || onlineFilter === "0") {
-        where.push("d.last_seen_at < ?");
+        where.push("(COALESCE(d.is_offline, 0) = 1 OR d.last_seen_at < ?)");
         binds.push(onlineCutoff);
       }
 
@@ -999,7 +999,7 @@ export async function handleAdminRoutes(
             lan_ips: parseStoredLanIps(d.lan_ips),
             allow_remote: d.allow_remote === 1,
             prefer_virtual_display: d.prefer_virtual_display === 1,
-            is_online: d.last_seen_at >= onlineCutoff,
+            is_online: d.is_offline !== 1 && d.last_seen_at >= onlineCutoff,
             last_seen_at: d.last_seen_at,
             created_at: d.created_at,
           })),
@@ -1130,8 +1130,17 @@ export async function handleAdminRoutes(
     if (method === "DELETE") {
       const denied = requireRole(admin, ["super_admin", "operator"]);
       if (denied) return { actor, response: denied };
+      await env.DB.prepare("DELETE FROM refresh_tokens WHERE device_id = ?").bind(deviceId).run();
       const res = await env.DB.prepare("DELETE FROM devices WHERE id = ?").bind(deviceId).run();
       if (!res.meta?.changes) return { actor, response: errorJson("NOT_FOUND", "设备不存在", 404) };
+      if (env.UPDATE_HUB) {
+        try {
+          const hub = env.UPDATE_HUB.get(env.UPDATE_HUB.idFromName("global"));
+          await hub.kickDevice(deviceId, "deleted");
+        } catch {
+          // ignore
+        }
+      }
       return { actor, response: json({ ok: true, deleted_id: deviceId }) };
     }
   }

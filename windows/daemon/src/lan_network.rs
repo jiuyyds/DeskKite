@@ -16,7 +16,63 @@ pub struct LanInterface {
     pub name: String,
 }
 
+#[cfg(windows)]
+pub fn read_windows_machine_guid() -> Option<String> {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            lp_sub_key: *const u16,
+            lp_value: *const u16,
+            dw_flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut c_void,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+
+    const HKEY_LOCAL_MACHINE: isize = 0x8000_0002u32 as i32 as isize;
+    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+    const RRF_SUBKEY_WOW6464KEY: u32 = 0x0001_0000;
+
+    let sub_key: Vec<u16> = "SOFTWARE\\Microsoft\\Cryptography\0".encode_utf16().collect();
+    let value_name: Vec<u16> = "MachineGuid\0".encode_utf16().collect();
+    let mut buf = [0u16; 128];
+    let mut byte_len = (buf.len() * std::mem::size_of::<u16>()) as u32;
+
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            sub_key.as_ptr(),
+            value_name.as_ptr(),
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut c_void,
+            &mut byte_len,
+        )
+    };
+    if status != 0 || byte_len < 4 {
+        return None;
+    }
+    let u16_len = (byte_len as usize / 2).min(buf.len());
+    let end = buf[..u16_len].iter().position(|&c| c == 0).unwrap_or(u16_len);
+    let guid = String::from_utf16_lossy(&buf[..end]).trim().to_ascii_lowercase();
+    if guid.len() >= 8 {
+        Some(guid)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+pub fn read_windows_machine_guid() -> Option<String> {
+    None
+}
+
 pub fn load_or_create_machine_id() -> String {
+    if let Some(guid) = read_windows_machine_guid() {
+        return format!("win-{guid}");
+    }
     let base = std::env::var_os("ProgramData")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);

@@ -22,10 +22,11 @@ export function LoginView({
 }: LoginViewProps) {
   const { locale, setLocale, t } = useI18n();
   const [tab, setTab] = useState<"otp" | "password">("otp");
-  const [passwordMode, setPasswordMode] = useState<"login" | "register">("login");
+  const [passwordMode, setPasswordMode] = useState<"login" | "register" | "reset">("login");
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [deviceName, setDeviceName] = useState(defaultHostname);
   const [rememberAutoOnline, setRememberAutoOnline] = useState(true);
   const [cooldownUntil, setCooldownUntil] = useState<number | null>(null);
@@ -95,6 +96,22 @@ export function LoginView({
     setBusy(true);
     try {
       const alias = deviceName.trim() || null;
+      if (tab === "password" && passwordMode === "reset") {
+        if (password.length < 8) {
+          setError(t("pwdTooShort"));
+          return;
+        }
+        if (password !== confirmPassword) {
+          setError(t("pwdMismatch"));
+          return;
+        }
+        await api.resetPasswordWithOtp(email.trim(), code.trim(), password);
+        setInfo(t("pwdResetSuccess"));
+        setCode("");
+        setConfirmPassword("");
+        setPasswordMode("login");
+        return;
+      }
       let status: DaemonStatus;
       if (tab === "otp") {
         status = await api.loginWithOtp(email.trim(), code.trim(), alias);
@@ -202,7 +219,10 @@ export function LoginView({
                 <button
                   type="button"
                   className={`link-btn ${passwordMode === "login" ? "active" : ""}`}
-                  onClick={() => setPasswordMode("login")}
+                  onClick={() => {
+                    setPasswordMode("login");
+                    setError(null);
+                  }}
                 >
                   {t("pwdLogin")}
                 </button>
@@ -210,43 +230,99 @@ export function LoginView({
                 <button
                   type="button"
                   className={`link-btn ${passwordMode === "register" ? "active" : ""}`}
-                  onClick={() => setPasswordMode("register")}
+                  onClick={() => {
+                    setPasswordMode("register");
+                    setError(null);
+                  }}
                 >
                   {t("pwdRegister")}
                 </button>
+                <span className="muted">·</span>
+                <button
+                  type="button"
+                  className={`link-btn ${passwordMode === "reset" ? "active" : ""}`}
+                  onClick={() => {
+                    setPasswordMode("reset");
+                    setError(null);
+                    setInfo(null);
+                  }}
+                >
+                  {t("pwdForgot")}
+                </button>
               </div>
+              {passwordMode === "reset" && (
+                <label className="field">
+                  <span>{t("otpLabel")}</span>
+                  <div className="otp-row">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      placeholder={t("otpPlaceholder")}
+                      value={code}
+                      onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={busy || cooldown > 0}
+                      onClick={handleSendOtp}
+                    >
+                      {cooldown > 0 ? t("resendIn", { s: cooldown }) : t("sendOtp")}
+                    </button>
+                  </div>
+                </label>
+              )}
               <label className="field">
-                <span>{t("pwdLabel")}</span>
+                <span>{passwordMode === "reset" ? t("pwdNewLabel") : t("pwdLabel")}</span>
                 <input
                   type="password"
-                  placeholder={t("pwdPlaceholder")}
+                  placeholder={passwordMode === "reset" ? t("pwdNewPlaceholder") : t("pwdPlaceholder")}
                   minLength={8}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   required
                 />
               </label>
+              {passwordMode === "reset" && (
+                <label className="field">
+                  <span>{t("pwdConfirmLabel")}</span>
+                  <input
+                    type="password"
+                    placeholder={t("pwdConfirmPlaceholder")}
+                    minLength={8}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    required
+                  />
+                </label>
+              )}
             </div>
           )}
 
-          <label className="field">
-            <span>{t("deviceNameLabel")}</span>
-            <input
-              type="text"
-              placeholder={t("deviceNamePlaceholder")}
-              value={deviceName}
-              onChange={(e) => setDeviceName(e.target.value)}
-            />
-          </label>
+          {!(tab === "password" && passwordMode === "reset") && (
+            <>
+              <label className="field">
+                <span>{t("deviceNameLabel")}</span>
+                <input
+                  type="text"
+                  placeholder={t("deviceNamePlaceholder")}
+                  value={deviceName}
+                  onChange={(e) => setDeviceName(e.target.value)}
+                />
+              </label>
 
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={rememberAutoOnline}
-              onChange={(e) => setRememberAutoOnline(e.target.checked)}
-            />
-            <span>{t("rememberAutoOnline")}</span>
-          </label>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={rememberAutoOnline}
+                  onChange={(e) => setRememberAutoOnline(e.target.checked)}
+                />
+                <span>{t("rememberAutoOnline")}</span>
+              </label>
+            </>
+          )}
 
           {error && <div className="alert error">{error}</div>}
           {info && <div className="alert info">{info}</div>}
@@ -258,7 +334,9 @@ export function LoginView({
                 ? t("verifyAndLogin")
                 : passwordMode === "login"
                   ? t("loginAndOnline")
-                  : t("registerAndOnline")}
+                  : passwordMode === "register"
+                    ? t("registerAndOnline")
+                    : t("pwdResetBtn")}
           </button>
         </form>
 
