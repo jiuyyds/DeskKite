@@ -125,6 +125,7 @@ impl DaemonState {
 pub struct DaemonContext {
     pub state: Arc<RwLock<DaemonState>>,
     pub easy: Arc<Mutex<EasyTierManager>>,
+    pub refresh_lock: Arc<Mutex<()>>,
     pub paths: RuntimePaths,
     pub is_service_mode: bool,
     pub updater: UpdaterController,
@@ -337,13 +338,24 @@ pub async fn force_local_logout(ctx: &DaemonContext, notify_server_offline: bool
 }
 
 pub async fn refresh_daemon_access_token(ctx: &DaemonContext) -> Result<String, String> {
-    let (api, rt) = {
+    let stale_access = {
+        let guard = ctx.state.read().await;
+        guard.access_token.clone()
+    };
+    let _refresh_guard = ctx.refresh_lock.lock().await;
+    let (api, rt, current_access) = {
         let guard = ctx.state.read().await;
         (
             guard.api.clone(),
             guard.session.as_ref().map(|s| s.refresh_token.clone()),
+            guard.access_token.clone(),
         )
     };
+    if let Some(fresh) = current_access {
+        if stale_access.as_deref() != Some(fresh.as_str()) {
+            return Ok(fresh);
+        }
+    }
     let Some(rt) = rt else {
         return Err("Not logged in".to_string());
     };

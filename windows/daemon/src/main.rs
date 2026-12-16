@@ -299,6 +299,7 @@ async fn run_daemon_loop(
     let ctx = DaemonContext {
         state: Arc::clone(&state),
         easy: Arc::clone(&easy),
+        refresh_lock: Arc::new(Mutex::new(())),
         paths,
         is_service_mode,
         updater: updater.clone(),

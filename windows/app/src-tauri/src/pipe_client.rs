@@ -6,9 +6,19 @@ use tokio::net::windows::named_pipe::ClientOptions;
 
 pub async fn send_request(req: &IpcRequest) -> Result<IpcResponse, String> {
     let connect_fut = async {
-        let client = ClientOptions::new()
-            .open(NAMED_PIPE_PATH)
-            .map_err(|e| format!("daemon pipe unavailable: {e}"))?;
+        // Retry ERROR_PIPE_BUSY (231) briefly when concurrent IPC callers (e.g. 2.5s status poll +
+        // 15s device refresh + viewer commands) hit the single named pipe at the same millisecond.
+        let mut attempts = 0u32;
+        let client = loop {
+            match ClientOptions::new().open(NAMED_PIPE_PATH) {
+                Ok(c) => break c,
+                Err(e) if e.raw_os_error() == Some(231) && attempts < 30 => {
+                    attempts += 1;
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                Err(e) => return Err(format!("daemon pipe unavailable: {e}")),
+            }
+        };
 
         let (reader, mut writer) = tokio::io::split(client);
         let mut payload =
@@ -31,7 +41,7 @@ pub async fn send_request(req: &IpcRequest) -> Result<IpcResponse, String> {
             .map_err(|e| format!("invalid ipc response: {e}"))
     };
 
-    tokio::time::timeout(Duration::from_millis(2500), connect_fut)
+    tokio::time::timeout(Duration::from_millis(4000), connect_fut)
         .await
         .map_err(|_| "daemon pipe request timed out".to_string())?
 }

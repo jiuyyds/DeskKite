@@ -41,22 +41,40 @@ function MainApp() {
   const lastConsentReqId = useRef<string | null>(null);
   const lastTrayStateRef = useRef<"standing" | "rearing" | "galloping" | null>(null);
   const wasLoggedInRef = useRef<boolean>(false);
+  const pipeMissCountRef = useRef<number>(0);
+
+  const applyBootstrap = useCallback((b: AppBootstrapState) => {
+    if (b.daemon_connected) {
+      pipeMissCountRef.current = 0;
+      setBoot(b);
+      return;
+    }
+    setBoot((prev) => {
+      if (prev?.daemon_connected) {
+        pipeMissCountRef.current += 1;
+        if (pipeMissCountRef.current < 3) {
+          return prev;
+        }
+      }
+      return b;
+    });
+  }, []);
 
   const loadAll = useCallback(async () => {
     try {
       const b = await api.getBootstrap();
-      setBoot(b);
-      if (b.status.logged_in) {
+      applyBootstrap(b);
+      if (b.daemon_connected && b.status.logged_in) {
         const list = await api.listDevices();
         setDevices(list);
-      } else {
+      } else if (b.daemon_connected && !b.status.logged_in) {
         setDevices([]);
       }
       setLoadError(null);
     } catch (e) {
       setLoadError(String(e));
     }
-  }, []);
+  }, [applyBootstrap]);
 
   useEffect(() => {
     void loadAll();
@@ -66,7 +84,7 @@ function MainApp() {
     const bootstrapTimer = setInterval(async () => {
       try {
         const b = await api.getBootstrap();
-        setBoot(b);
+        applyBootstrap(b);
       } catch {
         // ignore transient poll errors
       }
@@ -75,7 +93,7 @@ function MainApp() {
       clearInterval(deviceTimer);
       clearInterval(bootstrapTimer);
     };
-  }, [loadAll]);
+  }, [loadAll, applyBootstrap]);
 
   useEffect(() => {
     const controller = boot?.status.active_controlled_by ?? null;
@@ -112,13 +130,18 @@ function MainApp() {
   }, [boot?.status.pending_lan_request]);
 
   useEffect(() => {
-    const nowLoggedIn = Boolean(boot?.status.logged_in);
+    // Only act on an authoritative logout reported by a connected daemon.
+    // A transient daemon_connected === false (pipe busy / restart) must NEVER kill an active viewer session.
+    if (!boot?.daemon_connected) {
+      return;
+    }
+    const nowLoggedIn = Boolean(boot.status.logged_in);
     if (wasLoggedInRef.current && !nowLoggedIn) {
       setDevices([]);
       void api.disconnectSession().catch(() => {});
     }
     wasLoggedInRef.current = nowLoggedIn;
-  }, [boot?.status.logged_in]);
+  }, [boot?.daemon_connected, boot?.status.logged_in]);
 
   useEffect(() => {
     const isStreaming = Boolean(
