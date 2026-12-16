@@ -1,4 +1,5 @@
 import AVFoundation
+import AppKit
 
 /// Runs the Apple host and viewer on loopback. No screen capture, physical
 /// keyboard events, API account, or user pasteboard are used.
@@ -6,7 +7,10 @@ import AVFoundation
 struct StreamingTests {
     @MainActor static func main() async throws {
         let secret = "test+authentication&key="
-        let server = try HostServer(address: "127.0.0.1", secret: secret, hostname: "测试 Mac")
+        let hostBoard = NSPasteboard.withUniqueName()
+        let viewerBoard = NSPasteboard.withUniqueName()
+        defer { hostBoard.releaseGlobally(); viewerBoard.releaseGlobally() }
+        let server = try HostServer(address: "127.0.0.1", secret: secret, hostname: "测试 Mac", pasteboard: hostBoard)
         try await server.start()
         defer { server.stop() }
 
@@ -17,7 +21,7 @@ struct StreamingTests {
 
         let url = try plan.viewerURL(localPort: server.streamPort, secret: secret,
                                      name: "桌面 + 1", quality: .balanced, hevc: false)
-        let viewer = ViewerSession(url: url)
+        let viewer = ViewerSession(url: url, clipboard: ViewerClipboard(board: viewerBoard))
         viewer.layer.frame = CGRect(x: 0, y: 0, width: 640, height: 360)
         defer { viewer.stop() }
         var buffer: CVPixelBuffer?
@@ -39,11 +43,12 @@ struct StreamingTests {
             server?.sendVideo(video.packet) {}
         }
         viewer.connect()
-        for _ in 0..<100 where viewer.videoSize == .zero {
+        for _ in 0..<100 where viewer.videoSize == .zero || !viewer.clipboard.active {
             try await Task.sleep(for: .milliseconds(40))
         }
         precondition(viewer.videoSize == CGSize(width: 640, height: 360))
         precondition(viewer.sourceSize == CGSize(width: 1920, height: 1080))
+        precondition(viewer.clipboard.active, "legacy hello did not start clipboard sync")
         viewer.chord([0x0d])
         for _ in 0..<100 where received.count < 2 {
             try await Task.sleep(for: .milliseconds(30))

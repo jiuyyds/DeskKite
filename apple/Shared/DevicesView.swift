@@ -149,7 +149,7 @@ struct SettingsView: View {
             #if os(macOS)
             Section("共享本机") {
                 SharingControl()
-                HostPreferences(host: store.host)
+                HostPermissionSettings()
             }
             #endif
             Section {

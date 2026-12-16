@@ -33,9 +33,9 @@ struct PairingView: View {
                     #if os(macOS)
                     Divider()
                     Label("共享这台 Mac", systemImage: "rectangle.on.rectangle").font(.title2.bold())
-                    Text("生成一次性配对码后，对方可以看到主屏幕。授权辅助功能后，对方还可操作键盘和鼠标。请只分享给信任的人。")
+                    Text("请只把配对码发给信任的人。连接后对方可以查看主屏幕，远控时会自动同步新复制的文字和图片。授权辅助功能后，对方还可操作键盘和鼠标。")
                         .foregroundStyle(.secondary)
-                    HostPreferences(host: store.host)
+                    HostPermissionSettings()
                     Button {
                         store.perform("正在创建临时协助") { try await store.beginPairing(code: nil) }
                     } label: {

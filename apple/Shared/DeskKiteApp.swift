@@ -13,6 +13,12 @@ struct DeskKiteApp: App {
             DeskRoot().environmentObject(store).frame(minWidth: 700, minHeight: 510)
         }
         .defaultSize(width: 1020, height: 680)
+        Settings {
+            HostPermissionSettings()
+                .padding(20)
+                .frame(width: 460)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         #else
         WindowGroup {
             DeskRoot().environmentObject(store)

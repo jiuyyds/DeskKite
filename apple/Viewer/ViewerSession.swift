@@ -136,10 +136,14 @@ final class ViewerSession: ObservableObject {
                (1...65535).contains(w), (1...65535).contains(h) {
                 sourceSize = CGSize(width: w, height: h)
             }
-            connected = true
             if let enabled = info["clipboard_enabled"] as? Bool {
                 clipboard.updateHostPermission(enabled)
             }
+            #if os(macOS)
+            // Encoder changes may send hello again. Open only once per stream.
+            if !connected, let endpoint { clipboard.open(endpoint) }
+            #endif
+            connected = true
         case "clipboard_state":
             if connected, let enabled = info["enabled"] as? Bool {
                 clipboard.updateHostPermission(enabled)

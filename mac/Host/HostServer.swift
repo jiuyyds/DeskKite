@@ -38,14 +38,7 @@ final class HostServer {
     var onFailure: ((Error) -> Void)?
     private(set) var gatewayPort: UInt16 = 0
     private(set) var streamPort: UInt16 = 0
-    var clipboardEnabled = false {
-        didSet {
-            guard clipboardEnabled != oldValue else { return }
-            if !clipboardEnabled, let clipboard { close(clipboard) }
-            sendJSON(["type": "clipboard_state", "enabled": clipboardAllowed])
-        }
-    }
-    var clipboardAllowed: Bool { clipboardEnabled && stream?.viewOnly == false }
+    var clipboardAllowed: Bool { stream?.viewOnly == false }
 
     private let digest: SHA256.Digest
     private let hostname: String

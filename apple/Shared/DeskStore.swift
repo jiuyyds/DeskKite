@@ -191,9 +191,6 @@ final class DeskStore: ObservableObject {
         let old = account
         let id = deviceID
         stopHost()
-        #if os(macOS)
-        host.clipboardEnabled = false
-        #endif
         remote = nil
         account = nil
         devices = []

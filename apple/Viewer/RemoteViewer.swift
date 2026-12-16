@@ -106,11 +106,6 @@ struct RemoteViewer: View {
                 Button { keyboard.toggle() } label: {
                     icon(keyboard ? "收起键盘" : "显示键盘", keyboard ? "keyboard.chevron.compact.down" : "keyboard")
                 }
-                #else
-                if let endpoint = session.endpoint {
-                    ViewerClipboardMenu(clipboard: session.clipboard, endpoint: endpoint)
-                        .fixedSize()
-                }
                 #endif
                 Menu {
                     shortcuts
@@ -129,7 +124,7 @@ struct RemoteViewer: View {
                     } label: { Label("识别画面文字", systemImage: "text.viewfinder") }
                     .disabled(session.videoSize == .zero || session.captureID != nil)
                     #if os(iOS)
-                    if let endpoint = session.endpoint {
+                    if let endpoint = session.endpoint, !endpoint.viewOnly {
                         ViewerClipboardMenu(clipboard: session.clipboard, endpoint: endpoint)
                     }
                     #endif
@@ -240,6 +235,7 @@ struct RemoteViewer: View {
     }
 }
 
+#if os(iOS)
 private struct ViewerClipboardMenu: View {
     @ObservedObject var clipboard: ViewerClipboard
     let endpoint: ViewerEndpoint
@@ -256,26 +252,11 @@ private struct ViewerClipboardMenu: View {
                 Text(clipboard.hostAllowed == false ? "等待对方开启剪贴板共享" : "正在连接剪贴板…")
                 Button("取消连接", action: clipboard.close)
             } else {
-                #if os(macOS)
-                Button("双向同步新复制的文字和图片") { clipboard.open(endpoint) }
-                Button("仅手动收发") { clipboard.open(endpoint, automatic: false) }
-                #else
                 Button("连接剪贴板") { clipboard.open(endpoint) }
-                #endif
             }
         } label: {
-            #if os(macOS)
-            HStack(spacing: 5) {
-                Image(systemName: clipboard.waiting ? "clock" : "doc.on.clipboard")
-                Text(clipboard.active ? (clipboard.automatic ? "剪贴板同步中" : "手动收发") :
-                     clipboard.waiting ? "等待共享" : "共享剪贴板")
-            }
-            .foregroundStyle(clipboard.active ? Color.mint : .white)
-            .padding(.horizontal, 8).frame(height: 30)
-            .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
-            #else
             Label("剪贴板", systemImage: "doc.on.clipboard")
-            #endif
         }
     }
 }
+#endif

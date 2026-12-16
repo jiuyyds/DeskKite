@@ -6,6 +6,7 @@ import VideoToolbox
 @main
 struct HostTests {
     @MainActor static func main() async throws {
+        launchPermissions()
         try framing()
         try inputAndOptions()
         try cursorVisibility()
@@ -14,6 +15,28 @@ struct HostTests {
         try await encode(hevc: true)
         try await network()
         print("macOS host tests passed")
+    }
+
+    static func launchPermissions() {
+        let suite = "SteedDesk.HostTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        func next(_ build: String, granted: Set<HostPermission> = []) -> HostPermission? {
+            HostPermission.nextLaunchRequest(build: build, defaults: defaults, isGranted: granted.contains)
+        }
+
+        // Resuming after a system prompt or relaunch must not repeat the first request.
+        precondition(next("1.0-1") == .input)
+        precondition(next("1.0-1") == .screen)
+        precondition(next("1.0-1") == nil)
+        precondition(next("1.0-2", granted: [.input]) == .screen)
+        precondition(next("1.0-2") == nil)
+        precondition(next("1.1-2", granted: [.screen]) == .input)
+        precondition(next("1.1-2", granted: [.screen]) == nil)
+        precondition(next("1.2-2", granted: [.screen, .input]) == nil)
+        precondition(HostPermission.screen.settingsURL.query == "Privacy_ScreenCapture")
+        precondition(HostPermission.input.settingsURL.query == "Privacy_Accessibility")
     }
 
     static func cursorVisibility() throws {
@@ -189,7 +212,6 @@ struct HostTests {
 
     @MainActor static func network() async throws {
         let host = MacHost()
-        precondition(!host.clipboardEnabled)
         do {
             try await host.start(address: "0.0.0.0", secret: "secret", hostname: "Mac")
             preconditionFailure("accepted wildcard address")
@@ -262,7 +284,7 @@ struct HostTests {
         let path = "stream?secret=a%2Bb%3D&controller=%E6%A1%8C%E9%9D%A2+A&width=1280&height=720&fps=999&bitrate=1"
         let clipPath = "clipboard?secret=a%2Bb%3D"
         let key = Data([0x13, 65, 0, 1, 0])
-        server.clipboardEnabled = true
+        precondition(!server.clipboardAllowed)
         await reject(clipPath)
         for flag in ["1", "TRUE"] {
             let viewer = socket(path + "&view_only=" + flag)
@@ -276,19 +298,11 @@ struct HostTests {
             precondition(receivedCommand == "request_keyframe")
             precondition(receivedInput.isEmpty, "view-only session forwarded keyboard input")
             await reject(clipPath)
-            for enabled in [false, true] {
-                server.clipboardEnabled = enabled
-                guard case .string(let text) = try await viewer.receive() else {
-                    preconditionFailure("missing clipboard permission update")
-                }
-                let state = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
-                precondition(state?["enabled"] as? Bool == false)
-            }
+            precondition(!server.clipboardAllowed)
             server.disconnect()
             receivedCommand = nil
             disconnected = false
         }
-        server.clipboardEnabled = false
         await reject("stream?secret=wrong")
         await reject("terminal?secret=a%2Bb%3D")
         let stream = socket(path)
@@ -303,26 +317,17 @@ struct HostTests {
         }
         precondition(receivedInput == key && receivedCommand == "fallback_h264")
         await reject(path)
-        await reject(clipPath)
-        server.clipboardEnabled = true
+        precondition(server.clipboardAllowed)
         await reject("clipboard?secret=wrong")
         let clip = socket(clipPath)
         try await clipboard(clip, board: board)
-        server.clipboardEnabled = false
-        do {
-            _ = try await clip.receive()
-            preconditionFailure("clipboard stayed connected after disabling sync")
-        } catch {}
         await reject(clipPath)
-        server.clipboardEnabled = true
-        let second = socket(clipPath)
-        _ = try await second.receive()
         _ = try await request("/host/disconnect", 403, key: "wrong", body: Data())
         precondition(!disconnected)
         _ = try await request("/host/disconnect", 200, key: "a+b=", body: Data())
         precondition(disconnected)
         do {
-            _ = try await second.receive()
+            _ = try await clip.receive()
             preconditionFailure("clipboard stayed connected after stream disconnect")
         } catch {}
         stream.cancel(with: .normalClosure, reason: nil)

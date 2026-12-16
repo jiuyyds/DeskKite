@@ -5,6 +5,7 @@ struct ViewerEndpoint {
     enum Channel: String { case stream, clipboard, terminal }
     private let stream: URL
     private let auxiliary: URLComponents
+    let viewOnly: Bool
 
     init?(_ url: URL) {
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -15,6 +16,9 @@ struct ViewerEndpoint {
               let secrets = parts.percentEncodedQueryItems?.filter({ $0.name == "secret" }),
               secrets.count == 1, secrets[0].value?.isEmpty == false else { return nil }
         stream = url
+        viewOnly = parts.queryItems?.contains {
+            $0.name == "view_only" && ($0.value == "1" || $0.value?.lowercased() == "true")
+        } == true
         parts.percentEncodedQueryItems = secrets
         auxiliary = parts
     }

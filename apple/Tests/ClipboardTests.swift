@@ -22,36 +22,60 @@ struct ClipboardTests {
         let local = NSPasteboard.withUniqueName()
         let remote = NSPasteboard.withUniqueName()
         defer { local.releaseGlobally(); remote.releaseGlobally() }
+        for flag in ["1", "TRUE"] {
+            let endpoint = ViewerEndpoint(URL(string: "ws://127.0.0.1:1/stream?secret=test&view_only=\(flag)")!)!
+            let clipboard = ViewerClipboard(board: local)
+            clipboard.open(endpoint)
+            precondition(!clipboard.waiting && !clipboard.active)
+        }
         try await desktops(local: local, remote: remote)
+        try await initiallyDisabledHost(local: local, remote: remote)
         try await windowsPeer(board: local)
         print("Clipboard tests passed")
+    }
+
+    static func connect(to server: HostServer, local: NSPasteboard, initiallyEnabled: Bool = true) async throws -> ViewerSession {
+        server.onConnect = { [weak server] _, options in
+            guard let server else { return }
+            precondition(!options.windowsController)
+            server.sendJSON(["type": "hello", "platform": "macos",
+                             "clipboard_enabled": initiallyEnabled && server.clipboardAllowed])
+        }
+        try await server.start()
+        let url = URL(string: "ws://127.0.0.1:\(server.streamPort)/stream?secret=key")!
+        let viewer = ViewerSession(url: url, clipboard: ViewerClipboard(board: local))
+        viewer.connect()
+        try await wait("no stream") { viewer.connected }
+        return viewer
+    }
+
+    static func initiallyDisabledHost(local: NSPasteboard, remote: NSPasteboard) async throws {
+        let server = try HostServer(address: "127.0.0.1", secret: "key", hostname: "Mac", pasteboard: remote)
+        defer { server.stop() }
+        let viewer = try await connect(to: server, local: local, initiallyEnabled: false)
+        defer { viewer.stop() }
+        let clipboard = viewer.clipboard
+        precondition(clipboard.hostAllowed == false && clipboard.waiting && !clipboard.active)
+        // Reconfiguring an encoder may repeat hello without any permission update.
+        server.sendJSON(["type": "hello", "platform": "macos", "encoder": "updated"])
+        try await wait("missing repeated hello") { viewer.encoder == "updated" }
+        precondition(clipboard.hostAllowed == false && clipboard.waiting && !clipboard.active)
+        server.sendJSON(["type": "clipboard_state", "enabled": true])
+        try await wait("legacy host did not start sharing") { clipboard.active }
+        put("after enable", on: local)
+        try await wait("late enable did not sync") { remote.string(forType: .string) == "after enable" }
     }
 
     static func desktops(local: NSPasteboard, remote: NSPasteboard) async throws {
         put("before viewer", on: local)
         put("before host", on: remote)
         let server = try HostServer(address: "127.0.0.1", secret: "key", hostname: "Mac", pasteboard: remote)
-        server.onConnect = { [weak server] _, options in
-            precondition(!options.windowsController)
-            server?.sendJSON(["type": "hello", "platform": "macos", "clipboard_enabled": false])
-        }
-        try await server.start()
         defer { server.stop() }
-        let url = URL(string: "ws://127.0.0.1:\(server.streamPort)/stream?secret=key")!
-        let clipboard = ViewerClipboard(board: local)
-        let viewer = ViewerSession(url: url, clipboard: clipboard)
+        let viewer = try await connect(to: server, local: local)
         defer { viewer.stop() }
-        viewer.connect()
-        try await wait("no stream") { viewer.connected }
-        precondition(!clipboard.active && !clipboard.waiting)
-        clipboard.open(viewer.endpoint!)
-        precondition(clipboard.waiting && !clipboard.active)
-        // Reconfiguring an encoder may repeat hello without any permission update.
-        server.sendJSON(["type": "hello", "platform": "macos"])
-        try await Task.sleep(for: .milliseconds(120))
-        precondition(clipboard.hostAllowed == false)
-        server.clipboardEnabled = true
-        try await wait("late host consent did not connect") { clipboard.active }
+        let clipboard = viewer.clipboard
+        precondition(server.clipboardAllowed)
+        try await wait("Mac viewer did not start automatic sharing") { clipboard.active }
         try await Task.sleep(for: .milliseconds(300))
         precondition(local.string(forType: .string) == "before viewer")
         precondition(remote.string(forType: .string) == "before host")
@@ -65,7 +89,6 @@ struct ClipboardTests {
         put("回传", on: remote)
         let hostRevision = remote.changeCount
         try await wait("host copy failed") { local.string(forType: .string) == "回传" }
-        precondition(clipboard.notice?.contains("远端文字") == true)
         try await Task.sleep(for: .milliseconds(300))
         precondition(remote.changeCount == hostRevision, "viewer echoed remote change")
 
@@ -92,39 +115,30 @@ struct ClipboardTests {
             local.changeCount != changed && local.data(forType: .png).flatMap(ClipboardChannel.dimensions)?.0 == 1
         }
 
-        server.clipboardEnabled = false
-        try await wait("host opt-out ignored") { !clipboard.active && clipboard.waiting }
+        // Older hosts can temporarily suspend the clipboard while the stream stays connected.
+        server.sendJSON(["type": "clipboard_state", "enabled": false])
+        try await wait("legacy host suspension ignored") { !clipboard.active && clipboard.waiting }
         put("disabled", on: local)
-        server.clipboardEnabled = true
+        let remoteRevision = remote.changeCount
+        server.sendJSON(["type": "clipboard_state", "enabled": true])
         try await wait("clipboard restart failed") { clipboard.active }
         try await Task.sleep(for: .milliseconds(300))
-        precondition(remote.string(forType: .string) != "disabled")
-        clipboard.sendLocal()
-        try await wait("explicit send failed") { remote.string(forType: .string) == "disabled" }
-        clipboard.close()
-        server.clipboardEnabled = false
-        server.clipboardEnabled = true
-        try await Task.sleep(for: .milliseconds(350))
-        precondition(!clipboard.active && !clipboard.waiting)
-        put("viewer disabled", on: local)
-        clipboard.open(viewer.endpoint!, automatic: false)
-        try await wait("manual channel did not start") { clipboard.active }
-        put("manual", on: remote)
-        try await wait("manual copy not offered") { clipboard.remote != nil }
-        precondition(local.string(forType: .string) == "viewer disabled")
-        clipboard.copyRemote()
-        precondition(local.string(forType: .string) == "manual")
-        clipboard.close()
-        put("viewer disabled", on: local)
-        clipboard.open(viewer.endpoint!)
-        try await wait("manual restart failed") { clipboard.active }
+        precondition(remote.changeCount == remoteRevision && local.string(forType: .string) == "disabled",
+                     "clipboard restart replayed an earlier copy")
+        put("after restart", on: local)
+        server.sendJSON(["type": "hello", "platform": "macos", "clipboard_enabled": true, "encoder": "updated"])
+        try await wait("missing hello after restart") { viewer.encoder == "updated" }
+        precondition(clipboard.active && !clipboard.waiting)
+        try await wait("repeated hello dropped pending copy") { remote.string(forType: .string) == "after restart" }
+        put("reply after restart", on: remote)
+        try await wait("host sync did not resume") { local.string(forType: .string) == "reply after restart" }
         server.disconnect()
         try await wait("stream disconnect did not stop sync") {
             !viewer.connected && !clipboard.active && !clipboard.waiting
         }
         put("after stream", on: remote)
         try await Task.sleep(for: .milliseconds(300))
-        precondition(local.string(forType: .string) == "viewer disabled")
+        precondition(local.string(forType: .string) == "reply after restart")
     }
 
     static func windowsPeer(board: NSPasteboard) async throws {
