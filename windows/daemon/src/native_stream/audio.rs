@@ -8,7 +8,7 @@ use freedesk_core::protocol::audio::{
     encode_ima_adpcm_stereo, AudioClientMsg, AudioCodec, AudioPacket, AudioServerMsg,
 };
 use futures_util::{SinkExt, StreamExt};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
@@ -470,8 +470,8 @@ fn convert_chunk_to_stereo_48k_i16(
     }
 }
 
-pub async fn run_audio_session(
-    ws_stream: WebSocketStream<TcpStream>,
+pub async fn run_audio_session<S: AsyncRead + AsyncWrite + Unpin>(
+    ws_stream: WebSocketStream<S>,
     query_map: &HashMap<String, String>,
     stop_flag: Arc<AtomicBool>,
 ) -> Result<(), String> {
