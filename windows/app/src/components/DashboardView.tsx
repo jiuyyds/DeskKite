@@ -108,9 +108,31 @@ export function DashboardView({
     await onRefresh();
   }
 
-  const peerByIp = new Map(status.mesh_peers.map((p) => [p.ipv4, p]));
+  const localVirtualIp = status.virtual_ip?.trim() || null;
+  const localLanIpSet = new Set((status.lan_ips ?? []).map((ip) => ip.trim()).filter(Boolean));
+
+  function isSelfDevice(dev: DeviceRecord): boolean {
+    if (status.device_id && dev.id === status.device_id) {
+      return true;
+    }
+    if (localVirtualIp && dev.virtual_ip && dev.virtual_ip.trim() === localVirtualIp) {
+      return true;
+    }
+    if (
+      localLanIpSet.size > 0 &&
+      (dev.lan_ips ?? []).some((ip) => localLanIpSet.has(ip.trim()))
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  const remoteMeshPeers = status.mesh_peers.filter(
+    (p) => !localVirtualIp || p.ipv4 !== localVirtualIp,
+  );
+  const peerByIp = new Map(remoteMeshPeers.map((p) => [p.ipv4, p]));
   const peerByHostname = new Map(
-    status.mesh_peers
+    remoteMeshPeers
       .filter((p) => Boolean(p.hostname))
       .map((p) => [p.hostname.toLowerCase(), p]),
   );
@@ -119,12 +141,13 @@ export function DashboardView({
   function resolveDeviceLanIps(dev: DeviceRecord): string[] {
     const out: string[] = [];
     const lanPeer = lanPeerById.get(dev.id);
-    if (lanPeer?.lan_ip) {
+    if (lanPeer?.lan_ip && !localLanIpSet.has(lanPeer.lan_ip.trim())) {
       out.push(lanPeer.lan_ip);
     }
     for (const ip of dev.lan_ips ?? []) {
-      if (ip && !out.includes(ip)) {
-        out.push(ip);
+      const trimmed = ip?.trim();
+      if (trimmed && !localLanIpSet.has(trimmed) && !out.includes(trimmed)) {
+        out.push(trimmed);
       }
     }
     return out;
@@ -133,6 +156,9 @@ export function DashboardView({
   async function handleConnect(dev: DeviceRecord, viewOnly = false) {
     setError(null);
     setNotice(null);
+    if (isSelfDevice(dev)) {
+      return;
+    }
     if (status.active_controlled_by) {
       setError(t("controlledLockBanner", { name: status.active_controlled_by }));
       return;
@@ -311,13 +337,13 @@ export function DashboardView({
       ) : (
         <div className="device-grid">
           {devices.map((dev, idx) => {
-            const isSelf = dev.id === status.device_id;
+            const isSelf = isSelfDevice(dev);
             const seen = formatLastSeen(dev.last_seen_at, t);
             const peer =
               (dev.virtual_ip ? peerByIp.get(dev.virtual_ip) : undefined) ??
-              peerByHostname.get(dev.hostname.toLowerCase());
+              peerByHostname.get(dev.hostname.toLowerCase()) ??
+              peerByHostname.get(dev.device_name.toLowerCase());
             const lanPeer = lanPeerById.get(dev.id);
-            const lanIps = resolveDeviceLanIps(dev);
             const online = isSelf || Boolean(peer) || Boolean(lanPeer) || seen.isOnline;
 
             return (
@@ -375,25 +401,21 @@ export function DashboardView({
                     <i className="dot" />
                     {isSelf ? t("selfOnline") : seen.label}
                   </span>
-                  {!isSelf && lanPeer ? (
-                    <span className="route-chip lan" title={lanPeer.lan_ip}>
-                      <Zap size={11} />
-                      {t("lanDirectBadge")}
-                    </span>
-                  ) : !isSelf && lanIps.length > 0 ? (
-                    <span className="route-chip lan" title={lanIps.join(", ")}>
-                      <Zap size={11} />
-                      {t("lanCandidateBadge")}
-                    </span>
-                  ) : peer ? (
-                    <span className="route-chip">
-                      <Activity size={12} />
-                      {peer.route_label}
-                      {peer.latency_ms !== null ? ` · ${peer.latency_ms}ms` : ""}
-                    </span>
-                  ) : dev.virtual_ip ? (
-                    <span className="route-chip">{dev.virtual_ip}</span>
-                  ) : null}
+                  {!isSelf &&
+                    (lanPeer ? (
+                      <span className="route-chip lan" title={lanPeer.lan_ip}>
+                        <Zap size={11} />
+                        {t("lanDirectBadge")}
+                      </span>
+                    ) : peer ? (
+                      <span className="route-chip">
+                        <Activity size={12} />
+                        {peer.route_label}
+                        {peer.latency_ms !== null ? ` · ${peer.latency_ms}ms` : ""}
+                      </span>
+                    ) : dev.virtual_ip ? (
+                      <span className="route-chip">{dev.virtual_ip}</span>
+                    ) : null)}
                 </div>
 
                 <div className="device-actions">

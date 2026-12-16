@@ -230,9 +230,8 @@ async fn handle_connection(
     state: Arc<RwLock<DaemonState>>,
 ) -> Result<(), String> {
     let is_loopback = peer_ip.is_loopback();
-    let started = Instant::now();
-    let mut buf = Vec::with_capacity(8192);
-    let mut temp = [0u8; 4096];
+    let mut buf = Vec::with_capacity(64 * 1024);
+    let mut temp = vec![0u8; 64 * 1024];
 
     let header_end = loop {
         if buf.len() > 64 * 1024 {
@@ -253,6 +252,8 @@ async fn handle_connection(
             break pos;
         }
     };
+
+    let body_started = Instant::now();
 
     let header_text = String::from_utf8_lossy(&buf[..header_end]);
     let mut lines = header_text.split("\r\n");
@@ -302,7 +303,7 @@ async fn handle_connection(
     }
 
     if method == "POST" && path == "/probe/burst" {
-        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let elapsed_ms = body_started.elapsed().as_secs_f64() * 1000.0;
         let elapsed_sec = (elapsed_ms / 1000.0).max(0.001);
         let throughput_mbps =
             ((body.len() as f64) * 8.0 / elapsed_sec / 1_000_000.0 * 100.0).round() / 100.0;

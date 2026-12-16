@@ -251,7 +251,79 @@ pub fn install_service() -> Result<(), String> {
     Ok(())
 }
 
+pub fn parse_sc_qc_binary_path(qc_output: &str) -> Option<String> {
+    for line in qc_output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("BINARY_PATH_NAME") {
+            if let Some((_, val)) = rest.split_once(':') {
+                let raw = val.trim();
+                if raw.is_empty() {
+                    return None;
+                }
+                let cleaned = if let Some(after_quote) = raw.strip_prefix('"') {
+                    after_quote
+                        .split_once('"')
+                        .map(|(p, _)| p)
+                        .unwrap_or(after_quote)
+                } else {
+                    raw.split_whitespace().next().unwrap_or(raw)
+                };
+                if !cleaned.is_empty() {
+                    return Some(cleaned.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn normalize_windows_path(p: &str) -> String {
+    p.trim()
+        .trim_matches('"')
+        .replace('/', "\\")
+        .to_ascii_lowercase()
+}
+
+pub fn should_uninstall_service_for_current_exe(
+    configured_bin: Option<&str>,
+    current_exe: &Path,
+    configured_exists: bool,
+) -> bool {
+    let Some(bin) = configured_bin else {
+        return true;
+    };
+    let configured_norm = normalize_windows_path(bin);
+    let current_norm = normalize_windows_path(&current_exe.to_string_lossy());
+    if configured_norm == current_norm {
+        return true;
+    }
+    !configured_exists
+}
+
 pub fn uninstall_service() -> Result<(), String> {
+    if let Ok(current_exe) = std::env::current_exe() {
+        let (qc_ok, qc_out) = run_cmd("sc.exe", &["qc", SERVICE_NAME]);
+        if qc_ok {
+            let configured_bin = parse_sc_qc_binary_path(&qc_out);
+            let configured_exists = configured_bin
+                .as_deref()
+                .map(|p| Path::new(p).exists())
+                .unwrap_or(false);
+            if !should_uninstall_service_for_current_exe(
+                configured_bin.as_deref(),
+                &current_exe,
+                configured_exists,
+            ) {
+                append_install_log(&format!(
+                    "uninstall_service skipped: {SERVICE_NAME} is owned by another active installation ({:?}), current_exe={}",
+                    configured_bin,
+                    current_exe.display()
+                ));
+                return Ok(());
+            }
+        }
+    }
+
     let _ = run_cmd("sc.exe", &["stop", SERVICE_NAME]);
     wait_service_stopped(5);
 
@@ -314,5 +386,42 @@ mod tests {
         assert_eq!(config_args[0], "config");
         assert_eq!(config_args[2], "binPath=");
         assert_eq!(config_args[8], "DisplayName=");
+    }
+
+    #[test]
+    fn parses_sc_qc_binary_path_and_protects_other_active_install() {
+        let sample = r#"
+[SC] QueryServiceConfig SUCCESS
+
+SERVICE_NAME: FreeDeskService
+        TYPE               : 10  WIN32_OWN_PROCESS
+        START_TYPE         : 2   AUTO_START
+        BINARY_PATH_NAME   : "C:\Program Files\SteedDesk\freedesk-daemon.exe"
+        DISPLAY_NAME       : FreeDesk Remote Desktop Service
+"#;
+        let parsed = parse_sc_qc_binary_path(sample);
+        assert_eq!(
+            parsed.as_deref(),
+            Some(r"C:\Program Files\SteedDesk\freedesk-daemon.exe")
+        );
+
+        let old_deskkite = PathBuf::from(r"C:\Program Files\DeskKite\freedesk-daemon.exe");
+        let new_steeddesk = PathBuf::from(r"C:\Program Files\SteedDesk\freedesk-daemon.exe");
+
+        assert!(!should_uninstall_service_for_current_exe(
+            parsed.as_deref(),
+            &old_deskkite,
+            true
+        ));
+        assert!(should_uninstall_service_for_current_exe(
+            parsed.as_deref(),
+            &old_deskkite,
+            false
+        ));
+        assert!(should_uninstall_service_for_current_exe(
+            parsed.as_deref(),
+            &new_steeddesk,
+            true
+        ));
     }
 }

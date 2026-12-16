@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::os::windows::io::AsRawSocket;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use freedesk_core::protocol::abr::{bitrate_ceiling, clamp_bitrate};
+use freedesk_core::protocol::audio::AudioServerMsg;
 use freedesk_core::protocol::control::{clamp_fps, parse_query_params};
 use freedesk_core::protocol::scale::{
     bgra_to_nv12_scaled, clamp_max_height, clamp_max_width, resolve_target_dimensions,
@@ -25,13 +27,56 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{info, warn};
+use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
+use windows::Win32::Networking::WinSock::{setsockopt, SOCKET, SOL_SOCKET, SO_RCVBUF, SO_SNDBUF};
 
 use crate::host_gateway::gateway_port;
+use crate::native_stream::audio::run_audio_session;
 use crate::native_stream::capture::{CaptureRect, DesktopCapturer};
 use crate::native_stream::encoder::H264Encoder;
-use crate::native_stream::input::handle_input_packet;
+use crate::native_stream::input::InputDispatcher;
 use crate::native_stream::privacy::{PrivacyCurtainHandle, PrivacyStateEvent};
 use crate::native_stream::terminal::run_terminal_session;
+
+struct HighResTimerGuard;
+
+impl HighResTimerGuard {
+    fn new() -> Self {
+        unsafe {
+            let _ = timeBeginPeriod(1);
+        }
+        Self
+    }
+}
+
+impl Drop for HighResTimerGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = timeEndPeriod(1);
+        }
+    }
+}
+
+fn tune_stream_socket(stream: &TcpStream) {
+    let _ = stream.set_nodelay(true);
+    let sock = SOCKET(stream.as_raw_socket() as usize);
+    let snd_buf: i32 = 4 * 1024 * 1024;
+    let rcv_buf: i32 = 2 * 1024 * 1024;
+    unsafe {
+        let _ = setsockopt(
+            sock,
+            SOL_SOCKET,
+            SO_SNDBUF,
+            Some(&snd_buf.to_ne_bytes()),
+        );
+        let _ = setsockopt(
+            sock,
+            SOL_SOCKET,
+            SO_RCVBUF,
+            Some(&rcv_buf.to_ne_bytes()),
+        );
+    }
+}
 
 pub const STREAM_CONTROL_PORT: u16 = 48192;
 
@@ -141,6 +186,7 @@ pub async fn run_capture_agent() -> Result<(), String> {
 
     let active_session: Arc<StdMutex<Option<ActiveSessionHandle>>> =
         Arc::new(StdMutex::new(None));
+    let active_audio: Arc<StdMutex<Option<Arc<AtomicBool>>>> = Arc::new(StdMutex::new(None));
     let active_clipboard: Arc<StdMutex<Option<mpsc::UnboundedSender<ClipboardCommand>>>> =
         Arc::new(StdMutex::new(None));
     let encoder_label: Arc<StdMutex<String>> =
@@ -151,10 +197,13 @@ pub async fn run_capture_agent() -> Result<(), String> {
     );
 
     let ctrl_active = Arc::clone(&active_session);
+    let ctrl_audio = Arc::clone(&active_audio);
     let ctrl_clip = Arc::clone(&active_clipboard);
     let ctrl_enc = Arc::clone(&encoder_label);
     tokio::spawn(async move {
-        if let Err(e) = run_control_server(ctrl_port, ctrl_active, ctrl_clip, ctrl_enc).await {
+        if let Err(e) =
+            run_control_server(ctrl_port, ctrl_active, ctrl_audio, ctrl_clip, ctrl_enc).await
+        {
             warn!("Capture control server stopped: {e}");
         }
     });
@@ -172,13 +221,16 @@ pub async fn run_capture_agent() -> Result<(), String> {
                 continue;
             }
         };
-        let _ = stream.set_nodelay(true);
+        tune_stream_socket(&stream);
 
         let active_ref = Arc::clone(&active_session);
+        let audio_ref = Arc::clone(&active_audio);
         let clip_ref = Arc::clone(&active_clipboard);
         let enc_ref = Arc::clone(&encoder_label);
         tokio::spawn(async move {
-            if let Err(e) = handle_stream_client(stream, active_ref, clip_ref, enc_ref).await {
+            if let Err(e) =
+                handle_stream_client(stream, active_ref, audio_ref, clip_ref, enc_ref).await
+            {
                 warn!("stream client ({peer}) ended: {e}");
             }
         });
@@ -192,6 +244,7 @@ fn probe_encoder_label_once() -> String {
 async fn run_control_server(
     ctrl_port: u16,
     active_session: Arc<StdMutex<Option<ActiveSessionHandle>>>,
+    active_audio: Arc<StdMutex<Option<Arc<AtomicBool>>>>,
     active_clipboard: Arc<StdMutex<Option<mpsc::UnboundedSender<ClipboardCommand>>>>,
     encoder_label: Arc<StdMutex<String>>,
 ) -> Result<(), String> {
@@ -204,6 +257,7 @@ async fn run_control_server(
             continue;
         };
         let active = Arc::clone(&active_session);
+        let audio = Arc::clone(&active_audio);
         let clip = Arc::clone(&active_clipboard);
         let enc = Arc::clone(&encoder_label);
         tokio::spawn(async move {
@@ -234,6 +288,7 @@ async fn run_control_server(
                 let _ = sock.write_all(resp.as_bytes()).await;
             } else if method == "POST" && path == "/internal/disconnect" {
                 cancel_current_session(&active);
+                stop_active_audio(&audio);
                 stop_active_clipboard(&clip);
                 let body = r#"{"ok":true}"#;
                 let resp = format!(
@@ -244,6 +299,14 @@ async fn run_control_server(
                 let _ = sock.write_all(resp.as_bytes()).await;
             }
         });
+    }
+}
+
+fn stop_active_audio(active_audio: &Arc<StdMutex<Option<Arc<AtomicBool>>>>) {
+    if let Ok(mut guard) = active_audio.lock() {
+        if let Some(prev) = guard.take() {
+            prev.store(true, Ordering::SeqCst);
+        }
     }
 }
 
@@ -344,6 +407,7 @@ async fn notify_session_ended() {
 async fn handle_stream_client(
     stream: TcpStream,
     active_session: Arc<StdMutex<Option<ActiveSessionHandle>>>,
+    active_audio: Arc<StdMutex<Option<Arc<AtomicBool>>>>,
     active_clipboard: Arc<StdMutex<Option<mpsc::UnboundedSender<ClipboardCommand>>>>,
     encoder_label: Arc<StdMutex<String>>,
 ) -> Result<(), String> {
@@ -413,6 +477,35 @@ async fn handle_stream_client(
         }
         return run_terminal_session(ws_stream).await;
     }
+
+    // Dedicated independent WebSocket channel for low-latency WASAPI audio & automatic host muting
+    if req_path == "/audio" {
+        if let Err(e) = verify_clipboard_secret_with_gateway(&secret).await {
+            let mut ws_stream = ws_stream;
+            if let Ok(err_msg) = serde_json::to_string(&AudioServerMsg::Error {
+                message: e.clone(),
+            }) {
+                let _ = ws_stream.send(Message::Text(err_msg.into())).await;
+            }
+            let _ = ws_stream.close(None).await;
+            return Err(e);
+        }
+        stop_active_audio(&active_audio);
+        let audio_stop = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = active_audio.lock() {
+            *guard = Some(Arc::clone(&audio_stop));
+        }
+        let res = run_audio_session(ws_stream, &query_map, Arc::clone(&audio_stop)).await;
+        if let Ok(mut guard) = active_audio.lock() {
+            if guard
+                .as_ref()
+                .is_some_and(|f| Arc::ptr_eq(f, &audio_stop))
+            {
+                guard.take();
+            }
+        }
+        return res;
+    }
     let controller = query_map
         .get("controller")
         .cloned()
@@ -459,7 +552,7 @@ async fn handle_stream_client(
     let metrics = Arc::new(SendMetrics::new());
     let capture_rect = Arc::new(SharedCaptureRect::new());
     let session_start = Instant::now();
-    let (tx, mut rx) = mpsc::channel::<OutboundMsg>(8);
+    let (tx, mut rx) = mpsc::channel::<OutboundMsg>(16);
     let ctrl_out_tx = tx.clone();
     let worker_stop = Arc::clone(&stop_flag);
     let worker_cfg = Arc::clone(&cfg);
@@ -512,6 +605,11 @@ async fn handle_stream_client(
 
     let mut privacy_curtain: Option<PrivacyCurtainHandle> = None;
     let (priv_state_tx, mut priv_state_rx) = mpsc::unbounded_channel::<PrivacyStateEvent>();
+    let input_dispatcher = if view_only {
+        None
+    } else {
+        Some(InputDispatcher::start())
+    };
 
     loop {
         tokio::select! {
@@ -531,8 +629,8 @@ async fn handle_stream_client(
             incoming = ws_source.next() => {
                 match incoming {
                     Some(Ok(Message::Binary(data))) => {
-                        if !view_only {
-                            handle_input_packet(&data, capture_rect.load());
+                        if let Some(ref dispatcher) = input_dispatcher {
+                            dispatcher.dispatch(&data, capture_rect.load());
                         }
                     }
                     Some(Ok(Message::Text(txt))) => {
@@ -634,6 +732,7 @@ async fn handle_stream_client(
     }
 
     stop_flag.store(true, Ordering::SeqCst);
+    stop_active_audio(&active_audio);
     drop(privacy_curtain);
     // Abort send_task BEFORE joining capture_thread so dropping rx immediately unblocks any blocking_send.
     send_task.abort();
@@ -692,9 +791,11 @@ fn run_capture_encode_loop(
     capture_rect: Arc<SharedCaptureRect>,
     session_start: Instant,
 ) {
+    let _timer_guard = HighResTimerGuard::new();
     let mut capturer = DesktopCapturer::new();
     capture_rect.store(capturer.desktop_rect());
     let (mut src_w, mut src_h) = capturer.dimensions();
+    let mut bound_dev_gen = capturer.device_generation();
     let mut max_w = cfg.max_width.load(Ordering::SeqCst);
     let mut max_h = cfg.max_height.load(Ordering::SeqCst);
     let mut fps = cfg.fps.load(Ordering::SeqCst);
@@ -702,7 +803,16 @@ fn run_capture_encode_loop(
     let mut prefer_hevc = cfg.prefer_hevc.load(Ordering::SeqCst);
     let (mut enc_w, mut enc_h) = resolve_target_dimensions(src_w, src_h, max_w, max_h);
 
-    let mut encoder = match H264Encoder::new_with_preference(prefer_hevc, enc_w, enc_h, fps, bitrate_kbps) {
+    let mut encoder = match H264Encoder::new_with_device(
+        prefer_hevc,
+        src_w,
+        src_h,
+        enc_w,
+        enc_h,
+        fps,
+        bitrate_kbps,
+        capturer.d3d11_device(),
+    ) {
         Ok(e) => e,
         Err(err) => {
             let err_msg = ServerMessage::Error { message: err };
@@ -731,7 +841,10 @@ fn run_capture_encode_loop(
     }
 
     let mut abr = AbrController::new(bitrate_kbps, cfg.max_bitrate_kbps.load(Ordering::SeqCst));
-    let mut nv12 = Vec::with_capacity((enc_w * enc_h * 3 / 2) as usize);
+    let mut nv12 = Vec::new();
+    if !encoder.is_gpu_zero_copy() {
+        nv12.reserve((enc_w * enc_h * 3 / 2) as usize);
+    }
     let mut frame_index: u64 = 0;
 
     let mut last_abr_tick = Instant::now();
@@ -739,10 +852,9 @@ fn run_capture_encode_loop(
     let mut skipped_frames_window: u32 = 0;
     let mut encoded_frames_window: u32 = 0;
     let mut encoded_frames_1s: u32 = 0;
+    let mut next_frame_deadline = Instant::now();
 
     while !stop_flag.load(Ordering::SeqCst) {
-        let frame_start = Instant::now();
-
         if cfg.abr_reset_needed.swap(false, Ordering::SeqCst) {
             let next_br = cfg.bitrate_kbps.load(Ordering::SeqCst);
             let max_br = cfg.max_bitrate_kbps.load(Ordering::SeqCst);
@@ -759,7 +871,10 @@ fn run_capture_encode_loop(
             }
         }
 
-        if cfg.reinit_needed.swap(false, Ordering::SeqCst) {
+        if cfg.reinit_needed.swap(false, Ordering::SeqCst)
+            || capturer.device_generation() != bound_dev_gen
+        {
+            bound_dev_gen = capturer.device_generation();
             max_w = cfg.max_width.load(Ordering::SeqCst);
             max_h = cfg.max_height.load(Ordering::SeqCst);
             fps = cfg.fps.load(Ordering::SeqCst);
@@ -767,14 +882,23 @@ fn run_capture_encode_loop(
             let (nw, nh) = resolve_target_dimensions(src_w, src_h, max_w, max_h);
             enc_w = nw;
             enc_h = nh;
-            if let Ok(new_enc) =
-                H264Encoder::new_with_preference(prefer_hevc, enc_w, enc_h, fps, bitrate_kbps)
-            {
+            if let Ok(new_enc) = H264Encoder::new_with_device(
+                prefer_hevc,
+                src_w,
+                src_h,
+                enc_w,
+                enc_h,
+                fps,
+                bitrate_kbps,
+                capturer.d3d11_device(),
+            ) {
                 encoder = new_enc;
                 if let Ok(mut guard) = encoder_label.lock() {
                     *guard = encoder.encoder_name().to_string();
                 }
-                nv12.reserve(((enc_w * enc_h * 3 / 2) as usize).saturating_sub(nv12.capacity()));
+                if !encoder.is_gpu_zero_copy() {
+                    nv12.reserve(((enc_w * enc_h * 3 / 2) as usize).saturating_sub(nv12.capacity()));
+                }
                 cfg.force_idr.store(true, Ordering::SeqCst);
                 last_codec = encoder.codec_string().to_string();
                 send_hello(
@@ -792,6 +916,7 @@ fn run_capture_encode_loop(
         }
 
         let interval_ms = (1000 / fps.max(10)) as u32;
+        let target_frame_dur = Duration::from_micros(1_000_000 / (fps.max(10) as u64));
 
         // Closed-loop ABR evaluation every 500ms
         if last_abr_tick.elapsed() >= Duration::from_millis(500) {
@@ -845,18 +970,23 @@ fn run_capture_encode_loop(
 
         // Pre-encode backpressure pacing: skip encoding BEFORE feeding the encoder so the
         // H.264/HEVC P-frame reference chain is never broken on the wire.
+        let is_lan_stream = cfg.max_bitrate_kbps.load(Ordering::Relaxed) >= 25_000;
+        let max_in_flight = if is_lan_stream { 4 } else { 2 };
+        let max_client_q = if is_lan_stream { 5 } else { 3 };
         let force_idr_pending = cfg.force_idr.load(Ordering::SeqCst);
         let in_flight = metrics.in_flight_frames.load(Ordering::Relaxed);
         let client_q = metrics.client_decode_queue.load(Ordering::Relaxed);
-        if frame_index >= 3 && !force_idr_pending && (in_flight >= 2 || client_q >= 3) {
+        if frame_index >= 3
+            && !force_idr_pending
+            && (in_flight >= max_in_flight || client_q >= max_client_q)
+        {
             skipped_frames_window += 1;
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(2));
             continue;
         }
 
-        let captured = match capturer.capture_frame(interval_ms) {
-            Ok(Some(f)) => {
-                let dims = (f.width, f.height);
+        let captured = match capturer.capture_frame_ex(interval_ms, encoder.is_gpu_zero_copy()) {
+            Ok(Some(dims)) => {
                 capture_rect.store(capturer.desktop_rect());
                 Some(dims)
             }
@@ -866,6 +996,36 @@ fn run_capture_encode_loop(
                 None
             }
         };
+
+        // Re-bind encoder if DXGI recreated the D3D11 device (e.g. UAC/lockscreen/display reset)
+        if capturer.device_generation() != bound_dev_gen {
+            bound_dev_gen = capturer.device_generation();
+            if let Ok(new_enc) = H264Encoder::new_with_device(
+                prefer_hevc,
+                src_w,
+                src_h,
+                enc_w,
+                enc_h,
+                fps,
+                bitrate_kbps,
+                capturer.d3d11_device(),
+            ) {
+                encoder = new_enc;
+                cfg.force_idr.store(true, Ordering::SeqCst);
+                last_codec = encoder.codec_string().to_string();
+                send_hello(
+                    &tx,
+                    enc_w,
+                    enc_h,
+                    src_w,
+                    src_h,
+                    fps,
+                    bitrate_kbps,
+                    &encoder,
+                    false,
+                );
+            }
+        }
 
         // Zero idle waste: encode ONLY when a new desktop frame arrived, during initial warmup,
         // or when an explicit keyframe was requested.
@@ -877,15 +1037,22 @@ fn run_capture_encode_loop(
                 if nw != enc_w || nh != enc_h {
                     enc_w = nw;
                     enc_h = nh;
-                    if let Ok(new_enc) = H264Encoder::new_with_preference(
+                    if let Ok(new_enc) = H264Encoder::new_with_device(
                         prefer_hevc,
+                        src_w,
+                        src_h,
                         enc_w,
                         enc_h,
                         fps,
                         bitrate_kbps,
+                        capturer.d3d11_device(),
                     ) {
                         encoder = new_enc;
-                        nv12.reserve(((enc_w * enc_h * 3 / 2) as usize).saturating_sub(nv12.capacity()));
+                        if !encoder.is_gpu_zero_copy() {
+                            nv12.reserve(
+                                ((enc_w * enc_h * 3 / 2) as usize).saturating_sub(nv12.capacity()),
+                            );
+                        }
                         cfg.force_idr.store(true, Ordering::SeqCst);
                         last_codec = encoder.codec_string().to_string();
                         send_hello(
@@ -908,61 +1075,122 @@ fn run_capture_encode_loop(
         };
 
         if has_frame {
-            if let Some(frame) = capturer.last_frame() {
-                bgra_to_nv12_scaled(frame.bgra, frame.width, frame.height, enc_w, enc_h, &mut nv12);
+            let force_idr = cfg.force_idr.swap(false, Ordering::SeqCst) || frame_index == 0;
+            let ts_us = session_start.elapsed().as_micros() as u64;
+            let ts_100ns = (ts_us * 10) as i64;
+            let dur_100ns = (10_000_000i64) / (fps.max(10) as i64);
 
-                let force_idr = cfg.force_idr.swap(false, Ordering::SeqCst) || frame_index == 0;
-                let ts_us = session_start.elapsed().as_micros() as u64;
-                let ts_100ns = (ts_us * 10) as i64;
-                let dur_100ns = (10_000_000i64) / (fps as i64);
-
-                match encoder.encode(&nv12, ts_100ns, dur_100ns, force_idr) {
-                    Ok(Some(pkt)) => {
-                        if pkt.codec_string != last_codec {
-                            last_codec = pkt.codec_string.clone();
-                            send_hello(
-                                &tx,
-                                enc_w,
-                                enc_h,
-                                src_w,
-                                src_h,
-                                fps,
-                                bitrate_kbps,
-                                &encoder,
-                                false,
-                            );
+            let encode_result = if encoder.is_gpu_zero_copy() {
+                if let Some((gpu_tex, gw, gh)) = capturer.last_gpu_texture() {
+                    match encoder.encode_d3d11_bgra(gpu_tex, gw, gh, ts_100ns, dur_100ns, force_idr)
+                    {
+                        Ok(pkts) => Some(Ok(pkts)),
+                        Err(gpu_err) => {
+                            warn!("GPU zero-copy encode failed ({gpu_err}); falling back to CPU NV12");
+                            encoder.disable_gpu_zero_copy();
+                            capturer.ensure_cpu_frame_from_gpu().map(|frame| {
+                                bgra_to_nv12_scaled(
+                                    frame.bgra,
+                                    frame.width,
+                                    frame.height,
+                                    enc_w,
+                                    enc_h,
+                                    &mut nv12,
+                                );
+                                encoder.encode(&nv12, ts_100ns, dur_100ns, true)
+                            })
                         }
+                    }
+                } else {
+                    capturer.last_frame().map(|frame| {
+                        bgra_to_nv12_scaled(
+                            frame.bgra,
+                            frame.width,
+                            frame.height,
+                            enc_w,
+                            enc_h,
+                            &mut nv12,
+                        );
+                        encoder.encode(&nv12, ts_100ns, dur_100ns, force_idr)
+                    })
+                }
+            } else {
+                capturer.last_frame().map(|frame| {
+                    bgra_to_nv12_scaled(
+                        frame.bgra,
+                        frame.width,
+                        frame.height,
+                        enc_w,
+                        enc_h,
+                        &mut nv12,
+                    );
+                    encoder.encode(&nv12, ts_100ns, dur_100ns, force_idr)
+                })
+            };
 
-                        let packet = VideoPacket {
-                            is_keyframe: pkt.is_keyframe,
-                            width: enc_w as u16,
-                            height: enc_h as u16,
-                            ts_us,
-                            payload: &pkt.data,
+            if let Some(res) = encode_result {
+                match res {
+                    Ok(pkts) => {
+                        let mut channel_closed = false;
+                        for pkt in pkts {
+                            if pkt.codec_string != last_codec {
+                                last_codec = pkt.codec_string.clone();
+                                send_hello(
+                                    &tx,
+                                    enc_w,
+                                    enc_h,
+                                    src_w,
+                                    src_h,
+                                    fps,
+                                    bitrate_kbps,
+                                    &encoder,
+                                    false,
+                                );
+                            }
+
+                            let packet = VideoPacket {
+                                is_keyframe: pkt.is_keyframe,
+                                width: enc_w as u16,
+                                height: enc_h as u16,
+                                ts_us,
+                                payload: &pkt.data,
+                            }
+                            .encode();
+
+                            metrics.in_flight_frames.fetch_add(1, Ordering::Relaxed);
+                            if tx.blocking_send(OutboundMsg::Binary(packet)).is_err() {
+                                metrics.dec_in_flight();
+                                channel_closed = true;
+                                break;
+                            }
+                            frame_index += 1;
+                            encoded_frames_window += 1;
+                            encoded_frames_1s += 1;
                         }
-                        .encode();
-
-                        metrics.in_flight_frames.fetch_add(1, Ordering::Relaxed);
-                        if tx.blocking_send(OutboundMsg::Binary(packet)).is_err() {
-                            metrics.dec_in_flight();
+                        if channel_closed {
                             break;
                         }
-                        frame_index += 1;
-                        encoded_frames_window += 1;
-                        encoded_frames_1s += 1;
                     }
-                    Ok(None) => {}
                     Err(e) => {
                         warn!("encode frame error: {e}");
                     }
                 }
             }
-        }
 
-        let target_frame_dur = Duration::from_micros(1_000_000 / (fps as u64));
-        let elapsed = frame_start.elapsed();
-        if elapsed < target_frame_dur {
-            std::thread::sleep(target_frame_dur - elapsed);
+            // Pace strictly to target FPS only after encoding a frame (never sleep extra after idle timeouts).
+            let now = Instant::now();
+            next_frame_deadline = if next_frame_deadline + target_frame_dur > now {
+                next_frame_deadline + target_frame_dur
+            } else {
+                now + target_frame_dur
+            };
+            if let Some(remaining) = next_frame_deadline.checked_duration_since(Instant::now()) {
+                if remaining > Duration::from_millis(1) {
+                    std::thread::sleep(remaining - Duration::from_millis(1));
+                }
+            }
+        } else {
+            next_frame_deadline = Instant::now();
         }
     }
 }

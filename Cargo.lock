@@ -265,6 +265,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "windows",
+ "windows-core",
  "windows-service",
  "windows-sys 0.59.0",
 ]

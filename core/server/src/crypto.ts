@@ -1,4 +1,4 @@
-import type { JwtPayload } from "./types";
+import type { AdminJwtPayload, AdminRole, JwtPayload } from "./types";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -152,6 +152,74 @@ export async function verifyJwt(token: string, secret: string): Promise<JwtPaylo
     const parsed = JSON.parse(decoder.decode(base64UrlDecode(payloadB64))) as JwtPayload;
     const now = Math.floor(Date.now() / 1000);
     if (!parsed.sub || typeof parsed.exp !== "number" || parsed.exp <= now) {
+      return null;
+    }
+    if (parsed.aud === "steeddesk-admin") {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function signAdminJwt(
+  subject: string,
+  username: string,
+  role: AdminRole,
+  secret: string,
+  ttlSeconds = 12 * 3600,
+): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const header = base64UrlEncode(encoder.encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
+  const payload: AdminJwtPayload = {
+    sub: subject,
+    username,
+    role,
+    aud: "steeddesk-admin",
+    iat: now,
+    exp: now + ttlSeconds,
+  };
+  const payloadB64 = base64UrlEncode(encoder.encode(JSON.stringify(payload)));
+  const signingInput = `${header}.${payloadB64}`;
+  const key = await importHmacKey(secret);
+  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(signingInput));
+  return `${signingInput}.${base64UrlEncode(new Uint8Array(signature))}`;
+}
+
+export async function verifyAdminJwt(
+  token: string,
+  secret: string,
+): Promise<AdminJwtPayload | null> {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  const signingInput = `${headerB64}.${payloadB64}`;
+  const key = await importHmacKey(secret);
+  let sigBytes: Uint8Array;
+  try {
+    sigBytes = base64UrlDecode(sigB64);
+  } catch {
+    return null;
+  }
+  const ok = await crypto.subtle.verify(
+    "HMAC",
+    key,
+    sigBytes as BufferSource,
+    encoder.encode(signingInput),
+  );
+  if (!ok) return null;
+  try {
+    const parsed = JSON.parse(decoder.decode(base64UrlDecode(payloadB64))) as AdminJwtPayload;
+    const now = Math.floor(Date.now() / 1000);
+    if (
+      parsed.aud !== "steeddesk-admin" ||
+      !parsed.sub ||
+      !parsed.username ||
+      !parsed.role ||
+      typeof parsed.exp !== "number" ||
+      parsed.exp <= now
+    ) {
       return null;
     }
     return parsed;

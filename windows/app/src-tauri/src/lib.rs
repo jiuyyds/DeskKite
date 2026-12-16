@@ -1,6 +1,7 @@
 mod ocr;
 mod pipe_client;
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use freedesk_core::api::{
@@ -24,7 +25,7 @@ use freedesk_windows_clipboard::{
     default_controller_staging_dir, local_machine_fingerprint, ClipboardUiEvent,
 };
 use freedesk_windows_ipc::{DaemonStatus, IpcRequest, IpcResponse, RuntimeStatus, UpdateStatus};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -61,24 +62,75 @@ const TRAY_ICON_STANDING: &[u8] = include_bytes!("../icons/tray-standing.png");
 const TRAY_ICON_REARING: &[u8] = include_bytes!("../icons/tray-rearing.png");
 const TRAY_ICON_GALLOPING: &[u8] = include_bytes!("../icons/tray-galloping.png");
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct UiPreferences {
+    #[serde(default)]
+    tray_hidden: bool,
+    #[serde(default)]
+    controlled_notice_hidden: bool,
+}
+
+fn ui_prefs_path() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA")
+        .or_else(|_| std::env::var("APPDATA"))
+        .unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(base).join("SteedDesk").join("ui-prefs.json")
+}
+
+fn load_ui_prefs() -> UiPreferences {
+    let path = ui_prefs_path();
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<UiPreferences>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_ui_prefs(prefs: &UiPreferences) {
+    let path = ui_prefs_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(prefs) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
 pub struct AppState {
     api: ApiClient,
     fallback: Arc<RwLock<Option<FallbackSession>>>,
     active_pairing: Arc<RwLock<Option<ActiveTempPairing>>>,
     active_clipboard: Arc<RwLock<Option<mpsc::UnboundedSender<ClipboardCommand>>>>,
     last_tray_state: Mutex<String>,
+    tray_hidden: Mutex<bool>,
+    controlled_notice_hidden: Mutex<bool>,
+    notice_anchor_right: Mutex<bool>,
 }
 
 impl AppState {
     fn new() -> Self {
         let base = std::env::var("FREEDESK_API_URL")
             .unwrap_or_else(|_| DEFAULT_API_BASE_URL.to_string());
+        let prefs = load_ui_prefs();
         Self {
             api: ApiClient::new(base),
             fallback: Arc::new(RwLock::new(None)),
             active_pairing: Arc::new(RwLock::new(None)),
             active_clipboard: Arc::new(RwLock::new(None)),
             last_tray_state: Mutex::new("standing".to_string()),
+            tray_hidden: Mutex::new(prefs.tray_hidden),
+            controlled_notice_hidden: Mutex::new(prefs.controlled_notice_hidden),
+            notice_anchor_right: Mutex::new(true),
+        }
+    }
+
+    fn current_ui_prefs(&self) -> UiPreferences {
+        UiPreferences {
+            tray_hidden: self.tray_hidden.lock().map(|g| *g).unwrap_or(false),
+            controlled_notice_hidden: self
+                .controlled_notice_hidden
+                .lock()
+                .map(|g| *g)
+                .unwrap_or(false),
         }
     }
 
@@ -732,13 +784,32 @@ async fn start_remote_control(
     }
 
     let mut merged_lan_ips = lan_ips.unwrap_or_default();
-    let virtual_ip = target_ip.filter(|s| !s.trim().is_empty());
+    let mut virtual_ip = target_ip.filter(|s| !s.trim().is_empty());
 
     let (peers, controlled_by) = match pipe_client::send_request(&IpcRequest::GetStatus).await {
         Ok(IpcResponse::Status { status }) => {
+            let is_loopback_target = virtual_ip.as_deref() == Some("127.0.0.1");
+            if !is_loopback_target {
+                if let (Some(ref exp_id), Some(ref self_id)) = (&expected_device_id, &status.device_id) {
+                    if exp_id == self_id {
+                        return Err("不能远程控制当前本机设备".to_string());
+                    }
+                }
+                if let (Some(ref vip), Some(ref self_vip)) = (&virtual_ip, &status.virtual_ip) {
+                    if vip.trim() == self_vip.trim() {
+                        virtual_ip = None;
+                    }
+                }
+                merged_lan_ips.retain(|ip| !status.lan_ips.iter().any(|local| local.trim() == ip.trim()));
+                if virtual_ip.is_none() && merged_lan_ips.is_empty() {
+                    return Err("不能远程控制当前本机设备".to_string());
+                }
+            }
             if let Some(ref exp_id) = expected_device_id {
                 if let Some(p) = status.lan_peers.iter().find(|p| &p.device_id == exp_id) {
-                    if !merged_lan_ips.contains(&p.lan_ip) {
+                    if !status.lan_ips.iter().any(|local| local.trim() == p.lan_ip.trim())
+                        && !merged_lan_ips.contains(&p.lan_ip)
+                    {
                         merged_lan_ips.insert(0, p.lan_ip.clone());
                     }
                 }
@@ -750,12 +821,13 @@ async fn start_remote_control(
                     .iter()
                     .find(|p| p.pairing_code_tag.as_deref() == Some(tag.as_str()))
                 {
-                    if !merged_lan_ips.contains(&p.lan_ip) {
+                    if !status.lan_ips.iter().any(|local| local.trim() == p.lan_ip.trim())
+                        && !merged_lan_ips.contains(&p.lan_ip)
+                    {
                         merged_lan_ips.insert(0, p.lan_ip.clone());
                     }
                 }
             }
-            let is_loopback_target = virtual_ip.as_deref() == Some("127.0.0.1");
             if status.virtual_ip.is_none() && merged_lan_ips.is_empty() && !is_loopback_target {
                 return Err(
                     "本机虚拟局域网 (EasyTier) 尚未就绪，请等待 3 秒并刷新设备列表后再试"
@@ -1294,8 +1366,27 @@ async fn open_control_toolbar(app: AppHandle, target_name: String) -> Result<(),
     Ok(())
 }
 
+const NOTICE_ORB_SIZE: f64 = 52.0;
+const NOTICE_EXPANDED_WIDTH: f64 = 276.0;
+const NOTICE_HEIGHT: f64 = 52.0;
+
 #[tauri::command]
-async fn open_controlled_notice(app: AppHandle, controller_name: String) -> Result<(), String> {
+async fn open_controlled_notice(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    controller_name: String,
+) -> Result<(), String> {
+    let is_hidden = state
+        .controlled_notice_hidden
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(false);
+    if is_hidden {
+        if let Some(win) = app.get_webview_window("controlled-notice") {
+            let _ = win.close();
+        }
+        return Ok(());
+    }
     if let Ok(IpcResponse::Status { status }) = pipe_client::send_request(&IpcRequest::GetStatus).await
     {
         if status.active_controlling.is_some() {
@@ -1306,21 +1397,33 @@ async fn open_controlled_notice(app: AppHandle, controller_name: String) -> Resu
         }
     }
     if let Some(win) = app.get_webview_window("controlled-notice") {
-        let _ = win.close();
+        let _ = win.show();
+        return Ok(());
     }
     let url = format!(
         "index.html#controlled-notice?controller={}",
         url_encode_component(&controller_name)
     );
-    WebviewWindowBuilder::new(&app, "controlled-notice", WebviewUrl::App(url.into()))
+    let mut builder = WebviewWindowBuilder::new(&app, "controlled-notice", WebviewUrl::App(url.into()))
         .title("SteedDesk 被控提示")
-        .inner_size(480.0, 46.0)
+        .inner_size(NOTICE_ORB_SIZE, NOTICE_HEIGHT)
         .decorations(false)
+        .transparent(true)
+        .shadow(false)
         .always_on_top(true)
         .resizable(false)
-        .skip_taskbar(true)
-        .build()
-        .map_err(|e| e.to_string())?;
+        .skip_taskbar(true);
+
+    if let Ok(Some(mon)) = app.primary_monitor() {
+        let sf = mon.scale_factor();
+        let pos = mon.position();
+        let size = mon.size();
+        let right_x = (pos.x as f64 / sf) + (size.width as f64 / sf) - NOTICE_ORB_SIZE - 24.0;
+        let bottom_y = (pos.y as f64 / sf) + (size.height as f64 / sf) - NOTICE_HEIGHT - 68.0;
+        builder = builder.position(right_x.max(16.0), bottom_y.max(16.0));
+    }
+
+    builder.build().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -1329,6 +1432,124 @@ async fn close_controlled_notice(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("controlled-notice") {
         let _ = win.close();
     }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_controlled_notice_expanded(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    expanded: bool,
+) -> Result<(), String> {
+    let Some(win) = app.get_webview_window("controlled-notice") else {
+        return Ok(());
+    };
+    let sf = win.scale_factor().unwrap_or(1.0);
+    let current_pos = win.outer_position().ok();
+    let current_size = win.outer_size().ok();
+    let delta_phys = ((NOTICE_EXPANDED_WIDTH - NOTICE_ORB_SIZE) * sf).round() as i32;
+
+    if expanded {
+        let mut anchor_right = false;
+        if let (Some(pos), Ok(Some(mon))) = (current_pos, win.current_monitor()) {
+            let mon_right = mon.position().x + mon.size().width as i32;
+            let expanded_right = pos.x + (NOTICE_EXPANDED_WIDTH * sf).round() as i32;
+            if expanded_right > mon_right - (12.0 * sf) as i32 {
+                anchor_right = true;
+            }
+        }
+        if let Ok(mut g) = state.notice_anchor_right.lock() {
+            *g = anchor_right;
+        }
+        let already_expanded = current_size
+            .map(|s| (s.width as f64 / sf) > (NOTICE_ORB_SIZE + 20.0))
+            .unwrap_or(false);
+        if anchor_right && !already_expanded {
+            if let Some(pos) = current_pos {
+                let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
+                    x: (pos.x - delta_phys).max(0),
+                    y: pos.y,
+                }));
+            }
+        }
+        win.set_size(tauri::Size::Logical(tauri::LogicalSize {
+            width: NOTICE_EXPANDED_WIDTH,
+            height: NOTICE_HEIGHT,
+        }))
+        .map_err(|e| e.to_string())?;
+    } else {
+        let anchor_right = state.notice_anchor_right.lock().map(|g| *g).unwrap_or(false);
+        let currently_expanded = current_size
+            .map(|s| (s.width as f64 / sf) > (NOTICE_ORB_SIZE + 20.0))
+            .unwrap_or(false);
+        win.set_size(tauri::Size::Logical(tauri::LogicalSize {
+            width: NOTICE_ORB_SIZE,
+            height: NOTICE_HEIGHT,
+        }))
+        .map_err(|e| e.to_string())?;
+        if anchor_right && currently_expanded {
+            if let Some(pos) = current_pos {
+                let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
+                    x: pos.x + delta_phys,
+                    y: pos.y,
+                }));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_controlled_notice_hidden(state: State<'_, AppState>) -> bool {
+    state
+        .controlled_notice_hidden
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+async fn set_controlled_notice_hidden(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    hidden: bool,
+) -> Result<bool, String> {
+    if let Ok(mut guard) = state.controlled_notice_hidden.lock() {
+        *guard = hidden;
+    }
+    save_ui_prefs(&state.current_ui_prefs());
+    let _ = app.emit("controlled-notice-hidden-changed", hidden);
+    if hidden {
+        if let Some(win) = app.get_webview_window("controlled-notice") {
+            let _ = win.close();
+        }
+    } else if let Ok(IpcResponse::Status { status }) =
+        pipe_client::send_request(&IpcRequest::GetStatus).await
+    {
+        if let Some(controller) = status.active_controlled_by {
+            if status.active_controlling.is_none() {
+                let _ = open_controlled_notice(app, state, controller).await;
+            }
+        }
+    }
+    Ok(hidden)
+}
+
+#[tauri::command]
+fn popup_controlled_notice_menu(app: AppHandle) -> Result<(), String> {
+    let Some(win) = app.get_webview_window("controlled-notice") else {
+        return Ok(());
+    };
+    let hide_item = MenuItem::with_id(
+        &app,
+        "hide_controlled_notice",
+        "隐藏被控悬浮球",
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let menu = Menu::with_items(&app, &[&hide_item]).map_err(|e| e.to_string())?;
+    win.popup_menu(&menu).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -1522,6 +1743,33 @@ fn set_tray_state(
     Ok(())
 }
 
+fn apply_tray_visibility(app: &AppHandle, hidden: bool) -> Result<(), String> {
+    if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
+        tray.set_visible(!hidden).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_tray_hidden(state: State<'_, AppState>) -> bool {
+    state.tray_hidden.lock().map(|g| *g).unwrap_or(false)
+}
+
+#[tauri::command]
+fn set_tray_hidden(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    hidden: bool,
+) -> Result<bool, String> {
+    if let Ok(mut guard) = state.tray_hidden.lock() {
+        *guard = hidden;
+    }
+    save_ui_prefs(&state.current_ui_prefs());
+    apply_tray_visibility(&app, hidden)?;
+    let _ = app.emit("tray-hidden-changed", hidden);
+    Ok(hidden)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
@@ -1548,8 +1796,9 @@ pub fn run() {
             }
 
             let show_item = MenuItem::with_id(app, "show", "打开 SteedDesk", true, None::<&str>)?;
+            let hide_tray_item = MenuItem::with_id(app, "hide_tray", "隐藏托盘图标", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&show_item, &hide_tray_item, &quit_item])?;
 
             let mut tray_builder = TrayIconBuilder::with_id(MAIN_TRAY_ID)
                 .menu(&menu)
@@ -1561,6 +1810,15 @@ pub fn run() {
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
+                    }
+                    "hide_tray" => {
+                        let st = app.state::<AppState>();
+                        if let Ok(mut guard) = st.tray_hidden.lock() {
+                            *guard = true;
+                        }
+                        save_ui_prefs(&st.current_ui_prefs());
+                        let _ = apply_tray_visibility(app, true);
+                        let _ = app.emit("tray-hidden-changed", true);
                     }
                     "quit" => {
                         app.exit(0);
@@ -1587,7 +1845,16 @@ pub fn run() {
             } else if let Some(icon) = app.default_window_icon().cloned() {
                 tray_builder = tray_builder.icon(icon);
             }
-            let _tray = tray_builder.build(app)?;
+            let tray = tray_builder.build(app)?;
+            let initial_hidden = app
+                .state::<AppState>()
+                .tray_hidden
+                .lock()
+                .map(|g| *g)
+                .unwrap_or(false);
+            if initial_hidden {
+                let _ = tray.set_visible(false);
+            }
 
             if std::env::args().any(|a| a == "--tray") {
                 if let Some(w) = app.get_webview_window("main") {
@@ -1595,6 +1862,19 @@ pub fn run() {
                 }
             }
             Ok(())
+        })
+        .on_menu_event(|app, event| {
+            if event.id.as_ref() == "hide_controlled_notice" {
+                let st = app.state::<AppState>();
+                if let Ok(mut guard) = st.controlled_notice_hidden.lock() {
+                    *guard = true;
+                }
+                save_ui_prefs(&st.current_ui_prefs());
+                if let Some(win) = app.get_webview_window("controlled-notice") {
+                    let _ = win.close();
+                }
+                let _ = app.emit("controlled-notice-hidden-changed", true);
+            }
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
@@ -1644,11 +1924,17 @@ pub fn run() {
             open_control_toolbar,
             open_controlled_notice,
             close_controlled_notice,
+            set_controlled_notice_expanded,
+            get_controlled_notice_hidden,
+            set_controlled_notice_hidden,
+            popup_controlled_notice_menu,
             open_lan_consent_window,
             close_lan_consent_window,
             close_current_window,
             get_install_language,
             set_tray_state,
+            get_tray_hidden,
+            set_tray_hidden,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SteedDesk application");

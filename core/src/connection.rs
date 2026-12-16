@@ -274,7 +274,7 @@ pub async fn prepare_native_stream_with_candidates(
         }
 
         if let Some((chosen_ip, _ping_rtt, caps)) = best {
-            let probe = probe_remote_bandwidth(&chosen_ip, port).await?;
+            let probe = probe_remote_bandwidth_with_size(&chosen_ip, port, 2 * 1024 * 1024).await?;
             let sample = NetworkSample {
                 is_p2p: true,
                 throughput_mbps: probe.throughput_mbps,
@@ -390,6 +390,14 @@ pub fn select_tier_for_route(mode: &str, sample: NetworkSample, route: RouteKind
 }
 
 pub async fn probe_remote_bandwidth(target_ip: &str, port: u16) -> Result<ProbeMetrics, String> {
+    probe_remote_bandwidth_with_size(target_ip, port, 1024 * 1024).await
+}
+
+pub async fn probe_remote_bandwidth_with_size(
+    target_ip: &str,
+    port: u16,
+    burst_bytes: usize,
+) -> Result<ProbeMetrics, String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
@@ -411,7 +419,7 @@ pub async fn probe_remote_bandwidth(target_ip: &str, port: u16) -> Result<ProbeM
     }
     let rtt_ms = (total_rtt / 3.0 * 100.0).round() / 100.0;
 
-    let payload = vec![b'a'; 512 * 1024];
+    let payload = vec![b'a'; burst_bytes.clamp(256 * 1024, 3 * 1024 * 1024)];
     let t0 = Instant::now();
     let res = client
         .post(format!("http://{target_ip}:{port}/probe/burst"))
@@ -429,7 +437,12 @@ pub async fn probe_remote_bandwidth(target_ip: &str, port: u16) -> Result<ProbeM
         None
     };
 
-    let throughput_mbps = server_mbps.map(|s| s.min(local_mbps)).unwrap_or(local_mbps);
+    // Server-side receive timing excludes TCP handshake latency; trust it when valid while
+    // guarding against implausible outliers when a short local burst finishes in sub-millisecond time.
+    let throughput_mbps = match server_mbps {
+        Some(s) if s > 0.0 => s.max(local_mbps).min((local_mbps * 4.0).max(500.0)),
+        _ => local_mbps,
+    };
     Ok(ProbeMetrics {
         rtt_ms,
         throughput_mbps,

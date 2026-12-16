@@ -1,13 +1,13 @@
 //! Live stream bitrate and resolution control. Each step represents a 500 ms window.
 
 pub fn clamp_bitrate(kbps: u32) -> u32 {
-    kbps.clamp(400, 50_000)
+    kbps.clamp(400, 80_000)
 }
 
 pub fn bitrate_ceiling(kbps: u32, auto_abr: bool) -> u32 {
     if auto_abr {
         if kbps >= 25_000 {
-            50_000
+            65_000
         } else {
             kbps.max(16_000)
         }
@@ -79,30 +79,63 @@ impl AbrController {
             next_res_cap: None,
         };
 
-        let send_congestion_ms = (interval_ms.saturating_add(interval_ms / 2)).max(25);
-        let send_clean_ms = (interval_ms / 2).max(8);
+        let is_lan = self.max_kbps >= 25_000;
+        let send_congestion_ms = if is_lan {
+            interval_ms.saturating_mul(2).max(40)
+        } else {
+            (interval_ms.saturating_add(interval_ms / 2)).max(25)
+        };
+        let send_clean_ms = if is_lan {
+            interval_ms.max(16)
+        } else {
+            (interval_ms / 2).max(8)
+        };
 
-        let congested = skipped_frames > 0
-            || in_flight >= 2
-            || last_send_ms > send_congestion_ms
-            || client_decode_queue >= 2;
+        let congested = if is_lan {
+            skipped_frames >= 2
+                || in_flight >= 4
+                || last_send_ms > send_congestion_ms
+                || client_decode_queue >= 4
+        } else {
+            skipped_frames > 0
+                || in_flight >= 2
+                || last_send_ms > send_congestion_ms
+                || client_decode_queue >= 2
+        };
 
-        let clean = skipped_frames == 0
-            && in_flight == 0
-            && last_send_ms <= send_clean_ms
-            && client_decode_queue <= 1
-            && encoded_frames > 0;
+        let clean = if is_lan {
+            skipped_frames == 0
+                && in_flight <= 1
+                && last_send_ms <= send_clean_ms
+                && client_decode_queue <= 2
+                && encoded_frames > 0
+        } else {
+            skipped_frames == 0
+                && in_flight == 0
+                && last_send_ms <= send_clean_ms
+                && client_decode_queue <= 1
+                && encoded_frames > 0
+        };
 
         if congested {
             self.clean_streak = 0;
-            let next = ((self.current_kbps * 72) / 100).max(self.min_kbps);
+            let floor = if is_lan {
+                8_000.min(self.max_kbps).max(self.min_kbps)
+            } else {
+                self.min_kbps
+            };
+            let next = if is_lan {
+                ((self.current_kbps * 85) / 100).max(floor)
+            } else {
+                ((self.current_kbps * 72) / 100).max(floor)
+            };
             if next != self.current_kbps {
                 self.current_kbps = next;
                 out.next_bitrate_kbps = Some(next);
             }
             self.low_bw_streak = self.low_bw_streak.saturating_add(1);
 
-            if !user_res_locked && self.low_bw_streak >= 5 {
+            if !is_lan && !user_res_locked && self.low_bw_streak >= 5 {
                 if enc_w > 1920 && self.current_kbps <= 1500 {
                     self.auto_downscaled = true;
                     self.low_bw_streak = 0;
@@ -120,8 +153,13 @@ impl AbrController {
             self.low_bw_streak = 0;
             self.clean_streak = self.clean_streak.saturating_add(1);
 
-            if self.clean_streak >= 4 {
-                let next = ((self.current_kbps * 112) / 100 + 150).min(self.max_kbps);
+            let needed_clean = if is_lan { 2 } else { 4 };
+            if self.clean_streak >= needed_clean {
+                let next = if is_lan {
+                    ((self.current_kbps * 118) / 100 + 500).min(self.max_kbps)
+                } else {
+                    ((self.current_kbps * 112) / 100 + 150).min(self.max_kbps)
+                };
                 if next > self.current_kbps {
                     self.current_kbps = next;
                     out.next_bitrate_kbps = Some(next);
@@ -211,9 +249,20 @@ mod tests {
     }
 
     #[test]
-    fn lan_tier_unlocks_50mbps_ceiling_under_auto_abr() {
-        assert_eq!(bitrate_ceiling(35_000, true), 50_000);
+    fn lan_tier_unlocks_high_ceiling_and_ignores_minor_bursts() {
+        assert_eq!(bitrate_ceiling(35_000, true), 65_000);
         assert_eq!(bitrate_ceiling(16_000, true), 16_000);
         assert_eq!(bitrate_ceiling(35_000, false), 35_000);
+
+        let mut abr = AbrController::new(35_000, 65_000);
+        // Transient single skipped frame or 2 in-flight frames on LAN must NOT slash bitrate
+        let mild = abr.step(1, 28, 2, 20, 2, 16, 2560, 2560, false);
+        assert_eq!(mild.next_bitrate_kbps, None);
+        assert_eq!(abr.current_kbps(), 35_000);
+
+        // Two clean windows ramp LAN bitrate upward rapidly
+        let _ = abr.step(0, 30, 1, 10, 1, 16, 2560, 2560, false);
+        let up = abr.step(0, 30, 1, 10, 1, 16, 2560, 2560, false);
+        assert!(up.next_bitrate_kbps.unwrap() > 40_000);
     }
 }

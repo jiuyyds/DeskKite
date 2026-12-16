@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { LogOut, Radio, RefreshCw } from "lucide-react";
 import { SUPPORTED_LOCALES, useI18n, type LocaleCode } from "../i18n";
 import { api } from "../tauriApi";
@@ -20,6 +21,55 @@ export function SettingsView({
   const { locale, setLocale, t } = useI18n();
   const [updateInfo, setUpdateInfo] = useState<UpdateStatus | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [trayHidden, setTrayHidden] = useState(false);
+  const [noticeHidden, setNoticeHidden] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getTrayHidden()
+      .then((hidden) => {
+        if (active) setTrayHidden(hidden);
+      })
+      .catch(() => {});
+    api
+      .getControlledNoticeHidden()
+      .then((hidden) => {
+        if (active) setNoticeHidden(hidden);
+      })
+      .catch(() => {});
+
+    let unlistenTray: (() => void) | null = null;
+    let unlistenNotice: (() => void) | null = null;
+    void listen<boolean>("tray-hidden-changed", (event) => {
+      if (active) setTrayHidden(Boolean(event.payload));
+    })
+      .then((fn) => {
+        if (active) {
+          unlistenTray = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch(() => {});
+    void listen<boolean>("controlled-notice-hidden-changed", (event) => {
+      if (active) setNoticeHidden(Boolean(event.payload));
+    })
+      .then((fn) => {
+        if (active) {
+          unlistenNotice = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      if (unlistenTray) unlistenTray();
+      if (unlistenNotice) unlistenNotice();
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -92,6 +142,26 @@ export function SettingsView({
     await api.setKeepAwake(enabled);
   }
 
+  async function toggleHideTray(hidden: boolean) {
+    setTrayHidden(hidden);
+    try {
+      const next = await api.setTrayHidden(hidden);
+      setTrayHidden(next);
+    } catch {
+      setTrayHidden(!hidden);
+    }
+  }
+
+  async function toggleHideNotice(hidden: boolean) {
+    setNoticeHidden(hidden);
+    try {
+      const next = await api.setControlledNoticeHidden(hidden);
+      setNoticeHidden(next);
+    } catch {
+      setNoticeHidden(!hidden);
+    }
+  }
+
   async function toggleVirtualDisplay(prefer: boolean) {
     onStatusChange({ ...status, prefer_virtual_display: prefer });
     await api.setPreferVirtualDisplay(prefer);
@@ -142,6 +212,30 @@ export function SettingsView({
             className="toggle-switch"
             checked={status.keep_awake}
             onChange={(e) => void toggleKeepAwake(e.target.checked)}
+          />
+        </div>
+        <div className="setting-item">
+          <div>
+            <strong>{t("hideTrayTitle")}</strong>
+            <p className="muted small">{t("hideTrayDesc")}</p>
+          </div>
+          <input
+            type="checkbox"
+            className="toggle-switch"
+            checked={trayHidden}
+            onChange={(e) => void toggleHideTray(e.target.checked)}
+          />
+        </div>
+        <div className="setting-item">
+          <div>
+            <strong>{t("hideNoticeTitle")}</strong>
+            <p className="muted small">{t("hideNoticeDesc")}</p>
+          </div>
+          <input
+            type="checkbox"
+            className="toggle-switch"
+            checked={noticeHidden}
+            onChange={(e) => void toggleHideNotice(e.target.checked)}
           />
         </div>
       </section>

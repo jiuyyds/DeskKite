@@ -1,3 +1,4 @@
+import { handleAdminRoutes } from "./admin";
 import {
   constantTimeEqual,
   generateMeshCredentials,
@@ -10,6 +11,8 @@ import {
   verifyPassword,
 } from "./crypto";
 import { corsPreflight, errorJson, extractBearerToken, json, readJsonBody } from "./http";
+import { DEFAULT_RUNTIME_CONFIG, loadRuntimeConfig, type RuntimeConfig } from "./settings";
+import { extractRequestMeta, recordRequestTelemetry } from "./telemetry";
 import type {
   AppReleaseRow,
   DeviceRow,
@@ -24,12 +27,6 @@ import type {
 } from "./types";
 export { UpdateHub } from "./update_hub";
 
-const ACCESS_TOKEN_TTL_SECONDS = 3600; // 1 hour
-const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 3600; // 30 days
-const OTP_TTL_SECONDS = 600; // 10 minutes
-const OTP_COOLDOWN_SECONDS = 60;
-const OTP_MAX_ATTEMPTS = 5;
-const PAIRING_TTL_SECONDS = 900; // 15 minutes
 const PAIRING_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"; // 32 chars (no 0/O/1/I/L)
 const PAIRING_CODE_REGEX = /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -103,7 +100,7 @@ function isValidLanIpv4(ip: string): boolean {
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 }
 
-function sanitizeLanIps(raw: unknown): string[] {
+function sanitizeLanIps(raw: unknown, maxCount = 8): string[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
   const out: string[] = [];
@@ -113,7 +110,7 @@ function sanitizeLanIps(raw: unknown): string[] {
     if (!isValidLanIpv4(trimmed) || seen.has(trimmed)) continue;
     seen.add(trimmed);
     out.push(trimmed);
-    if (out.length >= 8) break;
+    if (out.length >= maxCount) break;
   }
   return out;
 }
@@ -144,13 +141,18 @@ function formatDevice(device: DeviceRow) {
   };
 }
 
-async function issueSession(env: Env, user: UserRow, deviceId: string | null = null) {
+async function issueSession(
+  env: Env,
+  user: UserRow,
+  deviceId: string | null = null,
+  cfg: RuntimeConfig = DEFAULT_RUNTIME_CONFIG,
+) {
   const now = Math.floor(Date.now() / 1000);
-  const accessToken = await signJwt(user.id, user.email, env.JWT_SECRET, ACCESS_TOKEN_TTL_SECONDS);
+  const accessToken = await signJwt(user.id, user.email, env.JWT_SECRET, cfg.accessTokenTtlSeconds);
   const rawRefreshToken = `fdrt_${randomHex(32)}`;
   const refreshHash = await sha256Hex(rawRefreshToken);
   const refreshId = crypto.randomUUID();
-  const expiresAt = now + REFRESH_TOKEN_TTL_SECONDS;
+  const expiresAt = now + cfg.refreshTokenTtlSeconds;
 
   await env.DB.prepare(
     `INSERT INTO refresh_tokens (id, user_id, device_id, token_hash, expires_at, created_at)
@@ -163,7 +165,7 @@ async function issueSession(env: Env, user: UserRow, deviceId: string | null = n
     access_token: accessToken,
     refresh_token: rawRefreshToken,
     token_type: "Bearer",
-    expires_in: ACCESS_TOKEN_TTL_SECONDS,
+    expires_in: cfg.accessTokenTtlSeconds,
   };
 }
 
@@ -179,7 +181,14 @@ async function requireAuth(request: Request, env: Env): Promise<JwtPayload | Res
   return payload;
 }
 
-async function handleRegister(request: Request, env: Env): Promise<Response> {
+async function handleRegister(
+  request: Request,
+  env: Env,
+  cfg: RuntimeConfig,
+): Promise<Response> {
+  if (!cfg.allowRegistration) {
+    return errorJson("REGISTRATION_DISABLED", "当前已关闭新用户注册", 403);
+  }
   const body = await readJsonBody<{ email?: string; password?: string }>(request);
   if (!body || typeof body.email !== "string" || typeof body.password !== "string") {
     return errorJson("INVALID_INPUT", "email and password are required", 400);
@@ -201,7 +210,7 @@ async function handleRegister(request: Request, env: Env): Promise<Response> {
 
   const user = await createUserRecord(env, email, password);
 
-  const session = await issueSession(env, user);
+  const session = await issueSession(env, user, null, cfg);
   return json(
     {
       ok: true,
@@ -213,7 +222,11 @@ async function handleRegister(request: Request, env: Env): Promise<Response> {
   );
 }
 
-async function handleSendEmailOtp(request: Request, env: Env): Promise<Response> {
+async function handleSendEmailOtp(
+  request: Request,
+  env: Env,
+  cfg: RuntimeConfig,
+): Promise<Response> {
   const body = await readJsonBody<{ email?: string }>(request);
   if (!body || typeof body.email !== "string") {
     return errorJson("INVALID_INPUT", "email is required", 400);
@@ -230,8 +243,8 @@ async function handleSendEmailOtp(request: Request, env: Env): Promise<Response>
     .bind(email)
     .first<{ created_at: number }>();
 
-  // Leave a small 2s drift grace window so a client clicking immediately after its 60s timer ends won't hit "Please wait 1s".
-  const effectiveCooldown = Math.max(1, OTP_COOLDOWN_SECONDS - 2);
+  // Leave a small 2s drift grace window so a client clicking immediately after its cooldown timer ends won't hit "Please wait 1s".
+  const effectiveCooldown = Math.max(1, cfg.otpCooldownSeconds - 2);
   const elapsed = latest ? now - latest.created_at : effectiveCooldown;
   if (latest && elapsed < effectiveCooldown) {
     const retryAfter = effectiveCooldown - elapsed;
@@ -251,10 +264,10 @@ async function handleSendEmailOtp(request: Request, env: Env): Promise<Response>
   const code = generateSixDigitCode();
   const codeHash = await sha256Hex(`${email}:${code}:${env.JWT_SECRET}`);
   const otpId = crypto.randomUUID();
-  const expiresAt = now + OTP_TTL_SECONDS;
+  const expiresAt = now + cfg.otpTtlSeconds;
 
   if (env.RESEND_API_KEY) {
-    const from = env.MAIL_FROM ?? "SteedDesk <noreply@xiaojiu.men>";
+    const from = cfg.mailFrom || env.MAIL_FROM || "SteedDesk <noreply@xiaojiu.men>";
     const mailRes = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: {
@@ -265,10 +278,10 @@ async function handleSendEmailOtp(request: Request, env: Env): Promise<Response>
         from,
         to: [email],
         subject: `SteedDesk 登录验证码：${code}`,
-        text: `你的 SteedDesk 登录验证码是：${code}，10 分钟内有效。如非本人操作请忽略。`,
+        text: `你的 SteedDesk 登录验证码是：${code}，${Math.round(cfg.otpTtlSeconds / 60)} 分钟内有效。如非本人操作请忽略。`,
         html: `<div style="font-family:sans-serif;line-height:1.6;color:#111827">
   <h2 style="margin:0 0 12px">SteedDesk 登录验证码</h2>
-  <p style="margin:0 0 16px">你正在登录 SteedDesk，请在客户端输入以下 6 位验证码（10 分钟内有效）：</p>
+  <p style="margin:0 0 16px">你正在登录 SteedDesk，请在客户端输入以下 6 位验证码（${Math.round(cfg.otpTtlSeconds / 60)} 分钟内有效）：</p>
   <div style="font-size:28px;font-weight:700;letter-spacing:6px;padding:12px 18px;background:#f3f4f6;border-radius:8px;display:inline-block">${code}</div>
   <p style="margin:16px 0 0;color:#6b7280;font-size:12px">如非本人操作，请忽略此邮件。</p>
 </div>`,
@@ -299,8 +312,8 @@ async function handleSendEmailOtp(request: Request, env: Env): Promise<Response>
 
     return json({
       ok: true,
-      expires_in: OTP_TTL_SECONDS,
-      retry_after: OTP_COOLDOWN_SECONDS,
+      expires_in: cfg.otpTtlSeconds,
+      retry_after: cfg.otpCooldownSeconds,
     });
   }
 
@@ -315,8 +328,8 @@ async function handleSendEmailOtp(request: Request, env: Env): Promise<Response>
 
     return json({
       ok: true,
-      expires_in: OTP_TTL_SECONDS,
-      retry_after: OTP_COOLDOWN_SECONDS,
+      expires_in: cfg.otpTtlSeconds,
+      retry_after: cfg.otpCooldownSeconds,
       dev_code: code,
     });
   }
@@ -324,7 +337,11 @@ async function handleSendEmailOtp(request: Request, env: Env): Promise<Response>
   return errorJson("MAIL_NOT_CONFIGURED", "邮件服务尚未配置 RESEND_API_KEY", 503);
 }
 
-async function handleVerifyEmailOtp(request: Request, env: Env): Promise<Response> {
+async function handleVerifyEmailOtp(
+  request: Request,
+  env: Env,
+  cfg: RuntimeConfig,
+): Promise<Response> {
   const body = await readJsonBody<{ email?: string; code?: string; device_id?: string }>(request);
   if (!body || typeof body.email !== "string" || typeof body.code !== "string") {
     return errorJson("INVALID_INPUT", "email and code are required", 400);
@@ -349,7 +366,7 @@ async function handleVerifyEmailOtp(request: Request, env: Env): Promise<Respons
     return errorJson("INVALID_OTP", "Verification code is invalid or expired", 401);
   }
 
-  if (record.attempts >= OTP_MAX_ATTEMPTS) {
+  if (record.attempts >= cfg.otpMaxAttempts) {
     await env.DB.prepare("DELETE FROM email_otps WHERE id = ?").bind(record.id).run();
     return errorJson("OTP_TOO_MANY_ATTEMPTS", "Too many failed attempts; please request a new code", 429);
   }
@@ -369,6 +386,9 @@ async function handleVerifyEmailOtp(request: Request, env: Env): Promise<Respons
     .bind(email)
     .first<UserRow>();
   if (!user) {
+    if (!cfg.allowRegistration) {
+      return errorJson("REGISTRATION_DISABLED", "当前已关闭新用户注册", 403);
+    }
     user = await createUserRecord(env, email, randomHex(32));
   }
 
@@ -376,6 +396,7 @@ async function handleVerifyEmailOtp(request: Request, env: Env): Promise<Respons
     env,
     user,
     typeof body.device_id === "string" ? body.device_id : null,
+    cfg,
   );
   return json({
     ok: true,
@@ -385,7 +406,7 @@ async function handleVerifyEmailOtp(request: Request, env: Env): Promise<Respons
   });
 }
 
-async function handleLogin(request: Request, env: Env): Promise<Response> {
+async function handleLogin(request: Request, env: Env, cfg: RuntimeConfig): Promise<Response> {
   const body = await readJsonBody<{ email?: string; password?: string; device_id?: string }>(request);
   if (!body || typeof body.email !== "string" || typeof body.password !== "string") {
     return errorJson("INVALID_INPUT", "email and password are required", 400);
@@ -409,6 +430,7 @@ async function handleLogin(request: Request, env: Env): Promise<Response> {
     env,
     user,
     typeof body.device_id === "string" ? body.device_id : null,
+    cfg,
   );
   return json({
     ok: true,
@@ -418,7 +440,7 @@ async function handleLogin(request: Request, env: Env): Promise<Response> {
   });
 }
 
-async function handleRefresh(request: Request, env: Env): Promise<Response> {
+async function handleRefresh(request: Request, env: Env, cfg: RuntimeConfig): Promise<Response> {
   const body = await readJsonBody<{ refresh_token?: string }>(request);
   if (!body || typeof body.refresh_token !== "string" || !body.refresh_token.trim()) {
     return errorJson("INVALID_INPUT", "refresh_token is required", 400);
@@ -446,7 +468,7 @@ async function handleRefresh(request: Request, env: Env): Promise<Response> {
 
   // Rotate refresh token
   await env.DB.prepare("DELETE FROM refresh_tokens WHERE id = ?").bind(stored.id).run();
-  const session = await issueSession(env, user, stored.device_id);
+  const session = await issueSession(env, user, stored.device_id, cfg);
   return json({
     ok: true,
     ...session,
@@ -985,7 +1007,14 @@ async function resolvePairingRole(
   return null;
 }
 
-async function handlePairingCreate(request: Request, env: Env): Promise<Response> {
+async function handlePairingCreate(
+  request: Request,
+  env: Env,
+  cfg: RuntimeConfig,
+): Promise<Response> {
+  if (!cfg.allowTempPairing) {
+    return errorJson("PAIRING_DISABLED", "当前已暂停临时配对码功能", 403);
+  }
   const body =
     (await readJsonBody<{
       host_name?: string;
@@ -995,14 +1024,14 @@ async function handlePairingCreate(request: Request, env: Env): Promise<Response
     }>(request)) ?? {};
 
   const now = Math.floor(Date.now() / 1000);
-  const expiresAt = now + PAIRING_TTL_SECONDS;
+  const expiresAt = now + cfg.pairingTtlSeconds;
   const hostName =
     typeof body.host_name === "string" && body.host_name.trim()
       ? body.host_name.trim().slice(0, 128)
       : "SteedDesk 被控端";
   const hostVirtualIp =
     typeof body.virtual_ip === "string" && body.virtual_ip.trim() ? body.virtual_ip.trim() : null;
-  const hostLanIps = sanitizeLanIps(body.lan_ips);
+  const hostLanIps = sanitizeLanIps(body.lan_ips, cfg.maxLanIpsPerDevice);
   const hostLanIpsJson = hostLanIps.length > 0 ? JSON.stringify(hostLanIps) : null;
   const preferVirtualDisplay = body.prefer_virtual_display === true ? 1 : 0;
 
@@ -1062,7 +1091,7 @@ async function handlePairingCreate(request: Request, env: Env): Promise<Response
       code: createdCode,
       status: "waiting",
       host_token: hostToken,
-      expires_in: PAIRING_TTL_SECONDS,
+      expires_in: cfg.pairingTtlSeconds,
       expires_at: expiresAt,
       mesh: {
         network_name: meshNetworkName,
@@ -1275,7 +1304,7 @@ async function handlePairingDestroy(request: Request, env: Env): Promise<Respons
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (request.method === "OPTIONS") {
       return corsPreflight();
     }
@@ -1284,107 +1313,155 @@ export default {
       return errorJson("SERVER_MISCONFIGURED", "JWT_SECRET is not configured", 500);
     }
 
+    const startMs = Date.now();
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method.toUpperCase();
+    const meta = extractRequestMeta(request);
+    let actor: string | null = null;
+
+    const finalize = (response: Response): Response => {
+      if (response.status !== 101) {
+        const contentLen = Number.parseInt(response.headers.get("Content-Length") || "0", 10) || 0;
+        ctx.waitUntil(
+          recordRequestTelemetry(env, {
+            method,
+            path,
+            status: response.status,
+            latencyMs: Date.now() - startMs,
+            bytesOut: contentLen,
+            ip: meta.ip,
+            country: meta.country,
+            colo: meta.colo,
+            userAgent: meta.userAgent,
+            actor,
+          }),
+        );
+      }
+      return response;
+    };
 
     try {
       if (method === "GET" && path === "/api/health") {
-        return json({
-          ok: true,
-          service: "freedesk-api",
-          environment: env.ENVIRONMENT ?? "production",
-        });
+        const cfg = await loadRuntimeConfig(env);
+        return finalize(
+          json({
+            ok: true,
+            service: "freedesk-api",
+            environment: env.ENVIRONMENT ?? "production",
+            maintenance_mode: cfg.maintenanceMode,
+            announcement: cfg.announcement || undefined,
+          }),
+        );
+      }
+
+      // Admin Dashboard Management APIs (never blocked by maintenance mode)
+      const adminHandled = await handleAdminRoutes(request, env, path, method);
+      if (adminHandled) {
+        actor = adminHandled.actor ?? null;
+        return finalize(adminHandled.response);
+      }
+
+      // Auto-update admin machine-to-machine endpoints
+      if (method === "POST" && path === "/api/admin/releases/publish") {
+        actor = "token:update-admin";
+        return finalize(await handleAdminPublishRelease(request, env));
+      }
+      if (method === "GET" && path === "/api/admin/releases/online") {
+        actor = "token:update-admin";
+        return finalize(await handleAdminOnlineClients(request, env));
+      }
+
+      const cfg = await loadRuntimeConfig(env);
+      if (cfg.maintenanceMode) {
+        return finalize(errorJson("MAINTENANCE_MODE", cfg.maintenanceMessage, 503));
       }
 
       // Auto-update distribution & real-time push endpoints
       if (method === "GET" && path === "/api/updates/latest") {
-        return await handleGetLatestUpdate(request, env);
+        return finalize(await handleGetLatestUpdate(request, env));
       }
       if (method === "GET" && path === "/api/updates/ws") {
         return await handleUpdatesWebSocket(request, env);
       }
       const downloadMatch = path.match(/^\/api\/updates\/download\/(.+)$/);
       if (method === "GET" && downloadMatch) {
-        return await handleDownloadRelease(env, decodeURIComponent(downloadMatch[1]));
-      }
-      if (method === "POST" && path === "/api/admin/releases/publish") {
-        return await handleAdminPublishRelease(request, env);
-      }
-      if (method === "GET" && path === "/api/admin/releases/online") {
-        return await handleAdminOnlineClients(request, env);
+        return finalize(await handleDownloadRelease(env, decodeURIComponent(downloadMatch[1])));
       }
 
       if (method === "POST" && path === "/api/auth/register") {
-        return await handleRegister(request, env);
+        return finalize(await handleRegister(request, env, cfg));
       }
       if (method === "POST" && path === "/api/auth/login") {
-        return await handleLogin(request, env);
+        return finalize(await handleLogin(request, env, cfg));
       }
       if (method === "POST" && path === "/api/auth/otp/send") {
-        return await handleSendEmailOtp(request, env);
+        return finalize(await handleSendEmailOtp(request, env, cfg));
       }
       if (method === "POST" && path === "/api/auth/otp/verify") {
-        return await handleVerifyEmailOtp(request, env);
+        return finalize(await handleVerifyEmailOtp(request, env, cfg));
       }
       if (method === "POST" && path === "/api/auth/refresh") {
-        return await handleRefresh(request, env);
+        return finalize(await handleRefresh(request, env, cfg));
       }
       if (method === "POST" && path === "/api/auth/logout") {
-        return await handleLogout(request, env);
+        return finalize(await handleLogout(request, env));
       }
 
       // Single-use pairing endpoints (available both without login and while logged in)
       if (method === "POST" && path === "/api/pairing/create") {
-        return await handlePairingCreate(request, env);
+        return finalize(await handlePairingCreate(request, env, cfg));
       }
       if (method === "POST" && path === "/api/pairing/join") {
-        return await handlePairingJoin(request, env);
+        return finalize(await handlePairingJoin(request, env));
       }
       if (method === "POST" && path === "/api/pairing/status") {
-        return await handlePairingStatus(request, env);
+        return finalize(await handlePairingStatus(request, env));
       }
       if (method === "POST" && path === "/api/pairing/destroy") {
-        return await handlePairingDestroy(request, env);
+        return finalize(await handlePairingDestroy(request, env));
       }
 
       // Authenticated routes below
       const auth = await requireAuth(request, env);
-      if (auth instanceof Response) return auth;
+      if (auth instanceof Response) return finalize(auth);
+      actor = `user:${auth.email}`;
 
       if (method === "GET" && path === "/api/me") {
-        return await handleMe(env, auth);
+        return finalize(await handleMe(env, auth));
       }
       if (method === "POST" && path === "/api/devices/register") {
-        return await handleRegisterDevice(request, env, auth);
+        return finalize(await handleRegisterDevice(request, env, auth));
       }
       if (method === "GET" && path === "/api/devices") {
-        return await handleListDevices(env, auth);
+        return finalize(await handleListDevices(env, auth));
       }
       if (method === "GET" && path === "/api/network/bootstrap") {
-        return await handleNetworkBootstrap(env, auth);
+        return finalize(await handleNetworkBootstrap(env, auth));
       }
 
       const heartbeatMatch = path.match(/^\/api\/devices\/([^/]+)\/heartbeat$/);
       if (method === "POST" && heartbeatMatch) {
-        return await handleDeviceHeartbeat(request, env, auth, decodeURIComponent(heartbeatMatch[1]));
+        return finalize(
+          await handleDeviceHeartbeat(request, env, auth, decodeURIComponent(heartbeatMatch[1])),
+        );
       }
 
       const deviceMatch = path.match(/^\/api\/devices\/([^/]+)$/);
       if (deviceMatch) {
         const deviceId = decodeURIComponent(deviceMatch[1]);
         if (method === "PATCH") {
-          return await handlePatchDevice(request, env, auth, deviceId);
+          return finalize(await handlePatchDevice(request, env, auth, deviceId));
         }
         if (method === "DELETE") {
-          return await handleDeleteDevice(env, auth, deviceId);
+          return finalize(await handleDeleteDevice(env, auth, deviceId));
         }
       }
 
-      return errorJson("NOT_FOUND", `Route not found: ${method} ${path}`, 404);
+      return finalize(errorJson("NOT_FOUND", `Route not found: ${method} ${path}`, 404));
     } catch (err) {
       console.error("Unhandled worker error:", err);
-      return errorJson("INTERNAL_ERROR", "Internal server error", 500);
+      return finalize(errorJson("INTERNAL_ERROR", "Internal server error", 500));
     }
   },
 };

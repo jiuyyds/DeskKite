@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import type { Env, ReleasePayload } from "./types";
+import type { Env, OnlineClientInfo, ReleasePayload } from "./types";
 
 /**
  * Hibernated WebSocket hub that holds lightweight persistent connections from all online
@@ -103,5 +103,39 @@ export class UpdateHub extends DurableObject<Env> {
 
   getOnlineCount(tag?: string): number {
     return tag ? this.ctx.getWebSockets(tag).length : this.ctx.getWebSockets().length;
+  }
+
+  getOnlineClients(tag?: string): OnlineClientInfo[] {
+    const sockets = tag ? this.ctx.getWebSockets(tag) : this.ctx.getWebSockets();
+    const out: OnlineClientInfo[] = [];
+    for (const ws of sockets) {
+      try {
+        const att = ws.deserializeAttachment() as
+          | {
+              platform?: string;
+              arch?: string;
+              version?: string;
+              build?: number;
+              hostname?: string;
+              connectedAt?: number;
+            }
+          | null;
+        const platform = att?.platform || "unknown";
+        const arch = att?.arch || "unknown";
+        out.push({
+          platform,
+          arch,
+          version: att?.version || "0.0.0",
+          build: Number(att?.build || 0),
+          hostname: att?.hostname || "unknown",
+          connectedAt: Number(att?.connectedAt || 0),
+          tag: `${platform}:${arch}`,
+        });
+      } catch {
+        // ignore malformed attachment
+      }
+    }
+    out.sort((a, b) => b.connectedAt - a.connectedAt);
+    return out;
   }
 }

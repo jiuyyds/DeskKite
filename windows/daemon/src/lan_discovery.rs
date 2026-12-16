@@ -53,7 +53,9 @@ async fn build_snapshot(ctx: &DaemonContext) -> LocalBeaconSnapshot {
             broadcasts.push(iface.broadcast);
         }
     }
-    if seen_bcast.insert(Ipv4Addr::BROADCAST) {
+    // Avoid sending 255.255.255.255 when directed physical subnet broadcasts exist,
+    // otherwise EasyTier's virtual Wintun adapter forwards LAN beacons across P2P WAN peers.
+    if broadcasts.is_empty() && seen_bcast.insert(Ipv4Addr::BROADCAST) {
         broadcasts.push(Ipv4Addr::BROADCAST);
     }
 
@@ -192,6 +194,11 @@ pub async fn run_lan_discovery(ctx: DaemonContext) {
                 if pkt.magic != LAN_BEACON_MAGIC {
                     continue;
                 }
+                let src_v4 = match src.ip() {
+                    IpAddr::V4(v4) if freedesk_core::lan::is_valid_lan_ipv4(v4) => v4,
+                    _ => continue,
+                };
+
                 let snap = build_snapshot(&ctx).await;
                 table.set_identity(snap.device_id.clone(), snap.account_tag.clone());
                 if pkt.device_id == snap.device_id {
@@ -208,11 +215,7 @@ pub async fn run_lan_discovery(ctx: DaemonContext) {
                     continue;
                 }
 
-                let src_v4 = match src.ip() {
-                    IpAddr::V4(v4) => Some(v4),
-                    IpAddr::V6(_) => None,
-                };
-                if table.upsert_from_beacon(&pkt, src_v4, now_epoch_ms()) {
+                if table.upsert_from_beacon(&pkt, Some(src_v4), now_epoch_ms()) {
                     let peers = table.list_peers(now_epoch_ms());
                     let mut guard = ctx.state.write().await;
                     guard.lan_peers = peers;

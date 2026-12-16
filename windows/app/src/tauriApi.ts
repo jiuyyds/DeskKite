@@ -180,4 +180,12 @@ export const api = {
   getActiveTempPairing: () => invoke<ActiveTempPairing | null>("get_active_temp_pairing"),
   setTrayState: (trayState: "standing" | "rearing" | "galloping") =>
     invoke<void>("set_tray_state", { trayState }),
+  getTrayHidden: () => invoke<boolean>("get_tray_hidden"),
+  setTrayHidden: (hidden: boolean) => invoke<boolean>("set_tray_hidden", { hidden }),
+  setControlledNoticeExpanded: (expanded: boolean) =>
+    invoke<void>("set_controlled_notice_expanded", { expanded }),
+  getControlledNoticeHidden: () => invoke<boolean>("get_controlled_notice_hidden"),
+  setControlledNoticeHidden: (hidden: boolean) =>
+    invoke<boolean>("set_controlled_notice_hidden", { hidden }),
+  popupControlledNoticeMenu: () => invoke<void>("popup_controlled_notice_menu"),
 };

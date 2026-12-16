@@ -9,6 +9,8 @@ export interface Env {
   ENVIRONMENT?: string;
   RESEND_API_KEY?: string;
   MAIL_FROM?: string;
+  ADMIN_BOOTSTRAP_USER?: string;
+  ADMIN_BOOTSTRAP_PASSWORD?: string;
 }
 
 export interface AppReleaseRow {
@@ -115,6 +117,82 @@ export interface PublicNodeRow {
 export interface JwtPayload {
   sub: string;
   email: string;
+  aud?: string;
   iat: number;
   exp: number;
+}
+
+export type AdminRole = "super_admin" | "operator" | "viewer";
+
+export interface AdminJwtPayload {
+  sub: string;
+  username: string;
+  role: AdminRole;
+  aud: "steeddesk-admin";
+  iat: number;
+  exp: number;
+}
+
+export interface AdminUserRow {
+  id: string;
+  username: string;
+  display_name: string;
+  email: string | null;
+  role: AdminRole;
+  password_hash: string;
+  password_salt: string;
+  enabled: number;
+  last_login_at: number | null;
+  last_login_ip: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SystemSettingRow {
+  key: string;
+  value: string;
+  value_type: "string" | "number" | "boolean" | "json";
+  category: string;
+  label: string;
+  description: string;
+  is_secret: number;
+  updated_at: number;
+}
+
+export interface ApiTrafficHourlyRow {
+  bucket_hour: number;
+  route_group: string;
+  requests: number;
+  errors_4xx: number;
+  errors_5xx: number;
+  bytes_out: number;
+  total_latency_ms: number;
+  max_latency_ms: number;
+}
+
+export interface ApiRequestLogRow {
+  id: number;
+  ts: number;
+  method: string;
+  path: string;
+  route_group: string;
+  status: number;
+  latency_ms: number;
+  bytes_out: number;
+  ip: string | null;
+  country: string | null;
+  colo: string | null;
+  user_agent: string | null;
+  actor: string | null;
+  detail: string | null;
+}
+
+export interface OnlineClientInfo {
+  platform: string;
+  arch: string;
+  version: string;
+  build: number;
+  hostname: string;
+  connectedAt: number;
+  tag: string;
 }

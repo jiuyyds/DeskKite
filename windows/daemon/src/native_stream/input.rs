@@ -1,4 +1,13 @@
+use std::ffi::c_void;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
 use freedesk_core::protocol::{parse_input_packet, InputCommand};
+use windows::Win32::System::StationsAndDesktops::{
+    CloseDesktop, GetThreadDesktop, GetUserObjectInformationW, OpenInputDesktop, SetThreadDesktop,
+    DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, HDESK, UOI_NAME,
+};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
@@ -13,6 +22,129 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::native_stream::capture::CaptureRect;
+
+const MAXIMUM_ALLOWED_ACCESS: u32 = 0x0200_0000;
+const DESKTOP_FALLBACK_ACCESS: u32 = 0x01FF; // READOBJECTS | CREATEWINDOW | CREATEMENU | HOOKCONTROL | JOURNALRECORD | JOURNALPLAYBACK | ENUMERATE | WRITEOBJECTS | SWITCHDESKTOP
+
+fn query_desktop_name(hdesk: HDESK) -> Option<String> {
+    if hdesk.is_invalid() {
+        return None;
+    }
+    let mut buf = [0u16; 128];
+    let mut needed: u32 = 0;
+    let ok = unsafe {
+        GetUserObjectInformationW(
+            windows::Win32::Foundation::HANDLE(hdesk.0),
+            UOI_NAME,
+            Some(buf.as_mut_ptr() as *mut c_void),
+            (buf.len() * std::mem::size_of::<u16>()) as u32,
+            Some(&mut needed),
+        )
+    };
+    if ok.is_err() {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..len]))
+}
+
+/// Attaches the calling thread to the currently active Windows input desktop
+/// (e.g. `WinSta0\Default` or `WinSta0\Winlogon` for Lock Screen and UAC prompts)
+/// so `SendInput` reaches secure desktops when running as LocalSystem.
+fn sync_thread_to_input_desktop(force: bool) {
+    if std::env::var_os("FREEDESK_NO_DESKTOP_SWITCH").is_some() {
+        return;
+    }
+    unsafe {
+        let input_desk = OpenInputDesktop(
+            DESKTOP_CONTROL_FLAGS(0),
+            false,
+            DESKTOP_ACCESS_FLAGS(MAXIMUM_ALLOWED_ACCESS),
+        )
+        .or_else(|_| {
+            OpenInputDesktop(
+                DESKTOP_CONTROL_FLAGS(0),
+                false,
+                DESKTOP_ACCESS_FLAGS(DESKTOP_FALLBACK_ACCESS),
+            )
+        });
+        let Ok(hdesk) = input_desk else {
+            return;
+        };
+
+        let should_switch = if force {
+            true
+        } else {
+            let cur_name = GetThreadDesktop(GetCurrentThreadId())
+                .ok()
+                .and_then(query_desktop_name);
+            match (cur_name, query_desktop_name(hdesk)) {
+                (Some(cur), Some(inp)) => !cur.eq_ignore_ascii_case(&inp),
+                _ => true,
+            }
+        };
+
+        if should_switch {
+            let _ = SetThreadDesktop(hdesk);
+        }
+        let _ = CloseDesktop(hdesk);
+    }
+}
+
+fn send_inputs_with_desktop_retry(inputs: &[INPUT]) {
+    let size = std::mem::size_of::<INPUT>() as i32;
+    let sent = unsafe { SendInput(inputs, size) };
+    if sent == 0 {
+        // Desktop may have just switched to Winlogon (lock screen / UAC); re-attach and retry once.
+        sync_thread_to_input_desktop(true);
+        unsafe {
+            let _ = SendInput(inputs, size);
+        }
+    }
+}
+
+/// Dedicated OS thread for input injection so `SetThreadDesktop(OpenInputDesktop)` can switch
+/// seamlessly between `WinSta0\Default` and `WinSta0\Winlogon` without mutating Tokio workers.
+pub struct InputDispatcher {
+    tx: Option<mpsc::Sender<(Vec<u8>, CaptureRect)>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl InputDispatcher {
+    pub fn start() -> Self {
+        let (tx, rx) = mpsc::channel::<(Vec<u8>, CaptureRect)>();
+        let thread = std::thread::spawn(move || {
+            sync_thread_to_input_desktop(true);
+            let mut last_sync = Instant::now();
+            while let Ok((pkt, rect)) = rx.recv() {
+                if last_sync.elapsed() >= Duration::from_millis(120) {
+                    sync_thread_to_input_desktop(false);
+                    last_sync = Instant::now();
+                }
+                handle_input_packet(&pkt, rect);
+            }
+        });
+        Self {
+            tx: Some(tx),
+            thread: Some(thread),
+        }
+    }
+
+    pub fn dispatch(&self, data: &[u8], capture_rect: CaptureRect) {
+        if let Some(ref tx) = self.tx {
+            let _ = tx.send((data.to_vec(), capture_rect));
+        }
+    }
+}
+
+impl Drop for InputDispatcher {
+    fn drop(&mut self) {
+        let _ = self.tx.take();
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
 
 fn to_abs_coord(norm: f32) -> i32 {
     (norm.clamp(0.0, 1.0) * 65535.0).round() as i32
@@ -138,9 +270,7 @@ pub fn inject_input(cmd: InputCommand, capture_rect: CaptureRect) {
                 ),
                 build_mouse_input(0, 0, data, flag),
             ];
-            unsafe {
-                let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
-            }
+            send_inputs_with_desktop_retry(&inputs);
         }
         InputCommand::MouseMoveRelative { delta_x, delta_y } => {
             if delta_x != 0 || delta_y != 0 {
@@ -194,9 +324,7 @@ fn send_mouse(
     flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS,
 ) {
     let input = build_mouse_input(dx, dy, mouse_data, flags);
-    unsafe {
-        let _ = SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
-    }
+    send_inputs_with_desktop_retry(&[input]);
 }
 
 fn send_key(vk: u16, down: bool, extended: bool) {
@@ -229,9 +357,7 @@ fn send_key(vk: u16, down: bool, extended: bool) {
             },
         },
     };
-    unsafe {
-        let _ = SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
-    }
+    send_inputs_with_desktop_retry(&[input]);
 }
 
 #[cfg(test)]

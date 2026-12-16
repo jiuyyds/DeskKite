@@ -248,11 +248,17 @@ impl LanPeerTable {
             return false;
         }
 
-        let clean_ips = sanitize_lan_ips(&packet.lan_ips);
-        let chosen_ip = observed_source_ip
-            .filter(|ip| is_valid_lan_ipv4(*ip))
-            .map(|ip| ip.to_string())
-            .or_else(|| clean_ips.into_iter().next());
+        let chosen_ip = match observed_source_ip {
+            Some(src_ip) => {
+                // Reject beacons forwarded over EasyTier virtual subnet (10.144/16), VPN, or WAN.
+                // Never fall back to packet.lan_ips when the actual UDP sender is not on physical LAN.
+                if !is_valid_lan_ipv4(src_ip) {
+                    return false;
+                }
+                Some(src_ip.to_string())
+            }
+            None => sanitize_lan_ips(&packet.lan_ips).into_iter().next(),
+        };
 
         let Some(lan_ip) = chosen_ip else {
             return false;
@@ -759,5 +765,34 @@ mod tests {
         assert!(mgr.is_grant_secret_valid("one-time-secret-48hex", 500_000));
         mgr.revoke_active_grant();
         assert!(!mgr.is_grant_secret_valid("one-time-secret-48hex", 500_001));
+    }
+
+    #[test]
+    fn peer_table_rejects_beacons_forwarded_over_easytier_virtual_ip() {
+        let acct = compute_account_tag("user-1");
+        let mut table = LanPeerTable::new("dev-home", Some(acct.clone()));
+        let remote_office_pkt = LanBeaconPacket {
+            magic: LAN_BEACON_MAGIC.into(),
+            kind: "announce".into(),
+            device_id: "dev-office".into(),
+            device_name: "Office-PC".into(),
+            hostname: "OFFICE".into(),
+            os: "windows".into(),
+            gateway_port: 48190,
+            stream_port: 48191,
+            allow_remote: true,
+            busy: false,
+            discoverable: true,
+            account_tag: Some(acct),
+            pairing_code_tag: None,
+            lan_ips: vec!["192.168.1.50".into()],
+        };
+        // Even though the payload contains 192.168.1.50, the UDP packet arrived via EasyTier 10.144/16
+        assert!(!table.upsert_from_beacon(
+            &remote_office_pkt,
+            Some(Ipv4Addr::new(10, 144, 48, 179)),
+            10_000
+        ));
+        assert!(table.list_peers(10_000).is_empty());
     }
 }

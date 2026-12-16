@@ -1,14 +1,19 @@
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET,POST,PATCH,DELETE,OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type,Authorization",
+  "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
+  "Access-Control-Allow-Headers":
+    "Content-Type,Authorization,X-Update-Admin-Token,X-Release-Version,X-Release-Build,X-Release-Platform,X-Release-Arch,X-Release-Kind,X-Release-Sha256,X-Release-Notes-B64,X-Release-Mandatory",
 };
 
+const utf8Encoder = new TextEncoder();
+
 export function json(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
+  const body = JSON.stringify(data);
+  return new Response(body, {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": String(utf8Encoder.encode(body).byteLength),
       ...CORS_HEADERS,
     },
   });

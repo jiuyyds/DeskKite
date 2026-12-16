@@ -63,7 +63,7 @@ pub const LAN_ULTRA_TIER: QualityTierSpec = QualityTierSpec {
     fps: 60,
     bitrate_kbps: 35_000,
     require_p2p: true,
-    min_throughput_mbps: 35.0,
+    min_throughput_mbps: 20.0,
     max_rtt_ms: 20.0,
     max_packet_loss_pct: 0.5,
 };
