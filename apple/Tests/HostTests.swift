@@ -8,11 +8,32 @@ struct HostTests {
     @MainActor static func main() async throws {
         try framing()
         try inputAndOptions()
+        try cursorVisibility()
         clipboardShortcuts()
         try await encode(hevc: false)
         try await encode(hevc: true)
         try await network()
         print("macOS host tests passed")
+    }
+
+    static func cursorVisibility() throws {
+        var windows = HostOptions(["controller_os": "Windows", "view_only": "0"])
+        precondition(!windows.showsCursor(inputAllowed: true, pointerLocked: false))
+        precondition(windows.showsCursor(inputAllowed: false, pointerLocked: false))
+        let lock = try JSONDecoder().decode(HostCommand.self, from: Data(#"{"type":"config","pointer_locked":true}"#.utf8))
+        precondition(windows.showsCursor(inputAllowed: true, pointerLocked: lock.pointer_locked ?? false))
+        let resize = try JSONDecoder().decode(HostCommand.self, from: Data(#"{"type":"config","max_width":1280}"#.utf8))
+        windows.update(resize)
+        precondition(resize.pointer_locked == nil)
+        precondition(!windows.showsCursor(inputAllowed: true, pointerLocked: false))
+
+        let legacy = HostOptions([:], userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+        precondition(!legacy.showsCursor(inputAllowed: true, pointerLocked: false))
+        for options in [HostOptions([:]), HostOptions(["controller_os": "macos"], userAgent: "Windows NT"),
+                        HostOptions(["controller_os": "windows", "view_only": "1"]),
+                        HostOptions(["controller_os": "windows", "view_only": "TRUE"])] {
+            precondition(options.showsCursor(inputAllowed: true, pointerLocked: false))
+        }
     }
 
     // Exercise the actual VK decoder and event flags without posting local events.
@@ -68,15 +89,21 @@ struct HostTests {
         let area = CGRect(x: -800, y: 0, width: 800, height: 600)
         let move = Data([0x10, 0, 0, 0, 0x3f, 0, 0, 0x80, 0x3e])
         precondition(HostInputPacket(move, area: area) == .move(CGPoint(x: -400, y: 150)))
+        precondition(HostInputPacket(move, area: area)?.relativePointer == false)
+        precondition(HostInputPacket(Data([0x14, 1, 0, 3, 0]), area: area)?.relativePointer == true)
+        precondition(HostInputPacket(Data([0x15, 0, 1]), area: area)?.relativePointer == true)
         let invalid = Data([0x10, 0, 0, 0xc0, 0x7f, 0, 0, 0, 0])
         precondition(HostInputPacket(invalid, area: area) == nil)
         precondition(HostInputPacket(Data(move.dropLast()), area: area) == nil)
         let button = Data([0x11, 2, 1, 0, 0, 0x80, 0x3f, 0, 0, 0x80, 0x3f])
         precondition(HostInputPacket(button, area: area) == .button(.right, true, CGPoint(x: -1, y: 599)))
+        precondition(HostInputPacket(button, area: area)?.relativePointer == false)
         let key = Data([0x13, 0x0d, 0, 1, 1])
         precondition(HostInputPacket(key, area: area) == .key(76, true))
         let wheel = Data([0x12, 0x88, 0xff, 0x78, 0])
         precondition(HostInputPacket(wheel, area: area) == .wheel(-120, 120))
+        precondition(HostInputPacket(wheel, area: area)?.relativePointer == nil)
+        precondition(HostInputPacket(key, area: area)?.relativePointer == nil)
         var options = HostOptions(["width": "1920", "height": "1080", "fps": "60"])
         let change = Data(#"{"type":"config","max_width":1280,"max_height":720,"bitrate_kbps":6000}"#.utf8)
         options.update(try JSONDecoder().decode(HostCommand.self, from: change))

@@ -434,7 +434,8 @@ export function RemoteViewer() {
   });
   const wsRef = useRef<WebSocket | null>(null);
   const decoderRef = useRef<VideoDecoder | null>(null);
-  const lastMoveSentRef = useRef(0);
+  const [cursorInVideo, setCursorInVideo] = useState(false);
+  const supportsCursorSync = useRef(false);
   const initialFittedRef = useRef(false);
   const currentStreamSizeRef = useRef<{ width: number; height: number }>({
     width: initWidth > 0 ? initWidth : 1920,
@@ -1033,6 +1034,8 @@ export function RemoteViewer() {
     let configuredHeight = 0;
     let lastReportedFps = 0;
     let activeWs: WebSocket | null = null;
+    supportsCursorSync.current = false;
+    setCursorInVideo(false);
     const endClipboard = () => clipboard.stream(false);
     window.addEventListener("pagehide", endClipboard);
 
@@ -1220,6 +1223,8 @@ export function RemoteViewer() {
           try {
             const msg = JSON.parse(ev.data) as {
               type?: string;
+              platform?: string;
+              cursor_in_video?: boolean;
               codec?: string;
               codec_family?: string;
               encoder?: string;
@@ -1237,6 +1242,10 @@ export function RemoteViewer() {
               reason?: string;
               message?: string;
             };
+            if (msg.type === "cursor_state") {
+              if (typeof msg.cursor_in_video === "boolean") setCursorInVideo(msg.cursor_in_video);
+              return;
+            }
             if (msg.type === "clipboard_state") {
               if (typeof msg.enabled === "boolean") clipboard.host(msg.enabled);
               return;
@@ -1275,6 +1284,10 @@ export function RemoteViewer() {
               return;
             }
             if (msg.type === "hello") {
+              // Older Mac hosts always include the pointer in captured frames.
+              supportsCursorSync.current = typeof msg.cursor_in_video === "boolean";
+              setCursorInVideo(msg.cursor_in_video ?? msg.platform === "macos");
+              if (document.pointerLockElement === canvasRef.current) syncPointerLock(true);
               if (!viewOnly && ws.readyState === WebSocket.OPEN) clipboard.stream(true, msg.clipboard_enabled);
               if (msg.encoder) setEncoderLabel(msg.encoder);
               if (msg.codec_family) setLiveCodecFamily(msg.codec_family);
@@ -1400,9 +1413,17 @@ export function RemoteViewer() {
     };
   }, [targetIp, streamPort, secret, controllerName, initWidth, initHeight, initFps, initBitrate, initMode, viewOnly, clipboard]);
 
+  function syncPointerLock(locked: boolean) {
+    const ws = wsRef.current;
+    if (supportsCursorSync.current && ws?.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "config", pointer_locked: locked }));
+    }
+  }
+
   useEffect(() => {
     const onPointerLockChange = () => {
       const locked = document.pointerLockElement === canvasRef.current;
+      syncPointerLock(locked);
       setGameMode(locked);
       if (locked) {
         setTopbarHovered(false);
@@ -1528,9 +1549,7 @@ export function RemoteViewer() {
       sendMouseMoveRelativePacket(wsRef.current, e.movementX, e.movementY);
       return;
     }
-    const now = performance.now();
-    if (now - lastMoveSentRef.current < 8) return;
-    lastMoveSentRef.current = now;
+    // A time cutoff can discard the final position on high-refresh displays.
     const coords = getNormalizedCoords(e.clientX, e.clientY);
     if (coords) {
       sendMouseMovePacket(wsRef.current, coords[0], coords[1]);
@@ -1850,6 +1869,7 @@ export function RemoteViewer() {
           ref={canvasRef}
           tabIndex={0}
           className={`viewer-canvas ${use2dFallback ? "canvas-2d" : ""} ${viewOnly ? "view-only" : ""}`}
+          style={{ cursor: cursorInVideo && connState === "streaming" ? "none" : undefined }}
           onMouseMove={handleMouseMove}
           onMouseDown={handleMouseDown}
           onMouseUp={handleMouseUp}

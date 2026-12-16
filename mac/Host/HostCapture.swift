@@ -15,6 +15,11 @@ final class HostCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var sourceHeight = 0
     private var requested: HostOptions
     private var applied: HostOptions?
+    private var pointerLocked = false
+    private var cursorInVideo = true
+    private var wantsCursor: Bool {
+        requested.showsCursor(inputAllowed: CGPreflightPostEventAccess(), pointerLocked: pointerLocked)
+    }
     private var updating = false
     private var active = false
     private var heartbeat: Task<Void, Never>?
@@ -98,9 +103,13 @@ final class HostCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         config.height = size.height
         config.minimumFrameInterval = CMTime(value: 1, timescale: Int32(requested.fps))
         config.queueDepth = 5
-        config.showsCursor = true
+        config.showsCursor = wantsCursor
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         config.capturesAudio = false
+        cursorInVideo = config.showsCursor
+        // A pointer lock or permission change only affects screen capture.
+        // Keep the encoder and input session running across these transitions.
+        guard requested != applied else { return config }
         bitrate = requested.bitrate
         do {
             encoder = try HostEncoder(width: size.width, height: size.height, fps: requested.fps,
@@ -120,13 +129,17 @@ final class HostCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func updateIfNeeded() {
-        guard active, !updating, let stream, requested != applied else { return }
+        guard active, !updating, let stream, requested != applied || wantsCursor != cursorInVideo else { return }
         updating = true
         Task {
             guard active else { return }
             do {
+                let previousCursor = cursorInVideo
                 try await stream.updateConfiguration(configure())
                 guard active else { return }
+                if sentHello, previousCursor != cursorInVideo {
+                    server.sendJSON(["type": "cursor_state", "cursor_in_video": cursorInVideo])
+                }
                 updating = false
                 submit()
                 updateIfNeeded()
@@ -138,7 +151,13 @@ final class HostCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func handleInput(_ data: Data) {
         guard active, sentHello, CGDisplayIsActive(displayID) != 0 else { return }
-        input.receive(data, display: displayID, windowsController: requested.windowsController)
+        let area = CGDisplayBounds(displayID)
+        guard let packet = HostInputPacket(data, area: area) else { return }
+        if requested.windowsController, let locked = packet.relativePointer, locked != pointerLocked {
+            pointerLocked = locked
+            updateIfNeeded()
+        }
+        input.receive(packet, area: area, windowsController: requested.windowsController)
     }
 
     func handle(_ command: HostCommand) {
@@ -151,6 +170,7 @@ final class HostCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             forceKeyframe = true
             submit()
         case "config":
+            if let locked = command.pointer_locked { pointerLocked = locked }
             requested.update(command)
             updateIfNeeded()
         case "pong":
@@ -174,6 +194,8 @@ final class HostCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             return server.disconnect()
         }
         server.sendJSON(["type": "ping", "ts_ms": now])
+        // Accessibility access can be granted or revoked during a session.
+        if requested.windowsController && !requested.viewOnly { updateIfNeeded() }
         guard let encoder, let applied else { return }
         server.sendJSON([
             "type": "telemetry", "target_kbps": bitrate, "actual_kbps": bytesSent * 8 / 1000,
@@ -246,6 +268,7 @@ final class HostCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         if !sentHello, let codec = frame.codec, let applied {
             server.sendJSON([
                 "type": "hello", "platform": "macos", "clipboard_enabled": server.clipboardAllowed,
+                "cursor_in_video": cursorInVideo,
                 "width": encoder.width, "height": encoder.height,
                 "src_width": sourceWidth, "src_height": sourceHeight, "fps": applied.fps,
                 "bitrate_kbps": bitrate, "encoder": "VideoToolbox", "codec": codec,

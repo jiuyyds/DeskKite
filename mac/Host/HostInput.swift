@@ -7,6 +7,16 @@ enum HostInputPacket: Equatable {
     case wheel(Int32, Int32)
     case key(CGKeyCode, Bool)
 
+    // Older Windows viewers signal pointer lock only through the packet format.
+    var relativePointer: Bool? {
+        switch self {
+        case .relative: return true
+        case .move: return false
+        case .button(_, _, let point): return point == nil
+        case .wheel, .key: return nil
+        }
+    }
+
     init?(_ bytes: Data, area: CGRect) {
         guard !area.isEmpty, let kind = bytes.first, bytes.count <= 11 else { return nil }
         let data = [UInt8](bytes)
@@ -92,22 +102,25 @@ final class HostInput {
     private var buttons = Set<CGMouseButton>()
     private var lastClick: (time: TimeInterval, button: CGMouseButton, point: CGPoint, count: Int64)?
 
-    func receive(_ data: Data, display: CGDirectDisplayID, windowsController: Bool = false) {
-        let area = CGDisplayBounds(display)
-        guard let packet = HostInputPacket(data, area: area), CGPreflightPostEventAccess() else { return }
-        let current = CGEvent(source: nil)?.location ?? area.origin
-        let cursor = CGPoint(x: min(area.maxX - 1, max(area.minX, current.x)),
-                             y: min(area.maxY - 1, max(area.minY, current.y)))
+    func receive(_ packet: HostInputPacket, area: CGRect, windowsController: Bool) {
+        guard CGPreflightPostEventAccess() else { return }
+        // Absolute moves and clicks already carry their destination.
+        func cursorPosition() -> CGPoint {
+            let current = CGEvent(source: nil)?.location ?? area.origin
+            return CGPoint(x: min(area.maxX - 1, max(area.minX, current.x)),
+                           y: min(area.maxY - 1, max(area.minY, current.y)))
+        }
         switch packet {
         case .move(let point): move(point)
         case .relative(let dx, let dy):
+            let cursor = cursorPosition()
             move(CGPoint(x: min(area.maxX - 1, max(area.minX, cursor.x + CGFloat(dx))),
                          y: min(area.maxY - 1, max(area.minY, cursor.y + CGFloat(dy)))))
-        case .button(let button, let down, let point): click(button, down, point ?? cursor)
+        case .button(let button, let down, let point): click(button, down, point ?? cursorPosition())
         case .wheel(let dx, let dy):
             let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
                                 wheel1: dy, wheel2: -dx, wheel3: 0)
-            event?.location = cursor
+            event?.location = cursorPosition()
             post(event)
         case .key(let code, let down):
             guard let flags = keyboard.update(code, down: down, windowsController: windowsController) else { return }

@@ -15,11 +15,13 @@ struct HostOptions: Equatable {
     var automatic = true
     var hevc = false
     let windowsController: Bool
+    let viewOnly: Bool
 
     init(_ query: [String: String], userAgent: String = "") {
         // Older Windows viewers connect from WebView2 without controller_os.
         windowsController = query["controller_os"].map { $0.lowercased() == "windows" }
             ?? userAgent.localizedCaseInsensitiveContains("Windows NT")
+        viewOnly = ["1", "true"].contains(query["view_only"]?.lowercased())
         if let value = query["width"].flatMap(UInt32.init) { width = Int(value) }
         if let value = query["height"].flatMap(UInt32.init) { height = Int(value) }
         if let value = query["fps"].flatMap(UInt32.init) { fps = Int(value) }
@@ -29,6 +31,11 @@ struct HostOptions: Equatable {
             $0.trimmingCharacters(in: .whitespaces) == "hevc"
         } == true
         clamp()
+    }
+
+    // WebView2 already draws the local pointer in absolute control mode.
+    func showsCursor(inputAllowed: Bool, pointerLocked: Bool) -> Bool {
+        !windowsController || viewOnly || !inputAllowed || pointerLocked
     }
 
     mutating func update(_ command: HostCommand) {
@@ -64,7 +71,7 @@ struct HostCommand: Decodable {
     let ts_ms: UInt64?
     let decode_queue: UInt32?
     let max_width, max_height, fps, bitrate_kbps: UInt32?
-    let auto_abr: Bool?
+    let auto_abr, pointer_locked: Bool?
 }
 
 struct HostRequest {

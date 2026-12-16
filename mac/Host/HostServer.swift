@@ -235,13 +235,13 @@ final class HostServer {
             return
         }
         guard stream == nil else { return reply(peer, "409 Conflict") }
-        peer.viewOnly = ["1", "true"].contains(request.query["view_only"]?.lowercased())
+        let options = HostOptions(request.query, userAgent: request.headers["user-agent"] ?? "")
+        peer.viewOnly = options.viewOnly
         stream = peer
         peer.request = nil
         send(response, to: peer)
         let raw = request.query["controller"] ?? ""
         let name = raw.components(separatedBy: .controlCharacters).joined().trimmingCharacters(in: .whitespaces)
-        let options = HostOptions(request.query, userAgent: request.headers["user-agent"] ?? "")
         onConnect?(name.isEmpty ? "远程控制端" : String(name.prefix(64)), options)
     }
 
