@@ -2,6 +2,7 @@
 
 pub mod image_codec;
 pub mod sync_engine;
+pub mod transport;
 #[cfg(windows)]
 pub mod win32;
 

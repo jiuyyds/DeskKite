@@ -99,7 +99,7 @@ pub struct AppState {
     api: ApiClient,
     fallback: Arc<RwLock<Option<FallbackSession>>>,
     active_pairing: Arc<RwLock<Option<ActiveTempPairing>>>,
-    active_clipboard: Arc<RwLock<Option<mpsc::UnboundedSender<ClipboardCommand>>>>,
+    active_clipboard: Arc<RwLock<Option<ViewerClipboard>>>,
     last_tray_state: Mutex<String>,
     tray_hidden: Mutex<bool>,
     controlled_notice_hidden: Mutex<bool>,
@@ -871,97 +871,110 @@ async fn start_remote_control(
     .await
 }
 
-async fn stop_active_clipboard_sync(
-    slot: &Arc<RwLock<Option<mpsc::UnboundedSender<ClipboardCommand>>>>,
-) {
-    let prev = { slot.write().await.take() };
-    if let Some(tx) = prev {
-        let _ = tx.send(ClipboardCommand::Stop);
-    }
+// A viewer owns the endpoint. Never let an IPC message from a closing
+// webview control the next viewer, even though both use the same window label.
+struct ViewerClipboard {
+    id: String,
+    // View-only windows need an ID for cleanup but cannot sync the clipboard.
+    endpoint: Option<String>,
+    revision: u64,
+    commands: Option<mpsc::UnboundedSender<ClipboardCommand>>,
 }
 
-async fn start_controller_clipboard_sync(
-    app: AppHandle,
-    slot: Arc<RwLock<Option<mpsc::UnboundedSender<ClipboardCommand>>>>,
-    target_ip: String,
-    stream_port: u16,
-    mesh_secret: String,
-) {
-    stop_active_clipboard_sync(&slot).await;
-
-    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<ClipboardCommand>();
-    {
-        let mut guard = slot.write().await;
-        *guard = Some(cmd_tx);
-    }
-
-    let ws_url = format!(
-        "ws://{}:{}/clipboard?secret={}",
-        target_ip,
-        stream_port,
-        url_encode_component(&mesh_secret)
-    );
-
-    tauri::async_runtime::spawn(async move {
-        let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<ClipboardUiEvent>();
-        let emit_app = app.clone();
-        let emit_task = tauri::async_runtime::spawn(async move {
-            while let Some(ev) = ui_rx.recv().await {
-                let _ = emit_app.emit_to("viewer", "clipboard-event", &ev);
-            }
-        });
-
-        let mut cmd_rx = cmd_rx;
-        for attempt in 0..5 {
-            match tokio_tungstenite::connect_async(&ws_url).await {
-                Ok((ws_stream, _)) => {
-                    let _ = run_clipboard_sync(
-                        ws_stream,
-                        ClipboardSyncConfig {
-                            role: "controller".to_string(),
-                            machine_id: local_machine_fingerprint(),
-                            staging_root: default_controller_staging_dir(),
-                            initial_enabled: true,
-                        },
-                        Some(ui_tx),
-                        cmd_rx,
-                    )
-                    .await;
-                    break;
-                }
-                Err(e) => {
-                    if attempt == 4 {
-                        eprintln!("Clipboard sync channel connect failed ({ws_url}): {e}");
-                        break;
-                    }
-                    let mut stopped = false;
-                    while let Ok(cmd) = cmd_rx.try_recv() {
-                        if matches!(cmd, ClipboardCommand::Stop) {
-                            stopped = true;
-                            break;
-                        }
-                    }
-                    if stopped {
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-                }
-            }
+impl ViewerClipboard {
+    fn stop(&mut self) {
+        if let Some(tx) = self.commands.take() {
+            let _ = tx.send(ClipboardCommand::Stop);
         }
-        emit_task.abort();
-    });
+    }
 }
 
+impl Drop for ViewerClipboard {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+// The video view awaits one connection and schedules the next attempt only
+// while video is still active. A concurrent disable cancels even the handshake.
 #[tauri::command]
 async fn set_clipboard_sync_enabled(
+    app: AppHandle,
+    viewer_id: String,
     enabled: bool,
+    revision: u64,
     state: State<'_, AppState>,
-) -> Result<(), String> {
-    let tx = { state.active_clipboard.read().await.clone() };
-    if let Some(tx) = tx {
-        let _ = tx.send(ClipboardCommand::SetEnabled(enabled));
+) -> Result<bool, String> {
+    let (endpoint, mut commands) = {
+        let mut slot = state.active_clipboard.write().await;
+        let Some(viewer) = slot.as_mut() else {
+            return Ok(false);
+        };
+        if viewer.id != viewer_id || revision <= viewer.revision {
+            return Ok(false);
+        }
+        viewer.revision = revision;
+        viewer.stop();
+        if !enabled {
+            return Ok(false);
+        }
+        let Some(endpoint) = viewer.endpoint.clone() else {
+            return Ok(false);
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        viewer.commands = Some(tx);
+        (endpoint, rx)
+    };
+
+    let config = freedesk_windows_clipboard::transport::clipboard_config();
+    let connect = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        tokio_tungstenite::connect_async_with_config(&endpoint, Some(config), false),
+    );
+    tokio::pin!(connect);
+    let socket = loop {
+        tokio::select! {
+            biased;
+            command = commands.recv() => {
+                if matches!(command, Some(ClipboardCommand::Stop) | None) {
+                    return Ok(false);
+                }
+            }
+            result = &mut connect => break result,
+        }
+    };
+    // A host may reject /clipboard while sharing is off. Do not log the
+    // endpoint or error, since the request URL contains the mesh secret.
+    if let Ok(Ok((ws, _))) = socket {
+        let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<ClipboardUiEvent>();
+        let event = format!("clipboard-event-{viewer_id}");
+        let emit_task = tauri::async_runtime::spawn(async move {
+            while let Some(ev) = ui_rx.recv().await {
+                let _ = app.emit_to("viewer", &event, &ev);
+            }
+        });
+        let _ = run_clipboard_sync(
+            ws,
+            ClipboardSyncConfig {
+                role: "controller".to_string(),
+                machine_id: local_machine_fingerprint(),
+                staging_root: default_controller_staging_dir(),
+                initial_enabled: true,
+            },
+            Some(ui_tx),
+            commands,
+        )
+        .await;
+        emit_task.abort();
     }
-    Ok(())
+    let mut slot = state.active_clipboard.write().await;
+    if let Some(current) = slot.as_mut() {
+        if current.id == viewer_id && current.revision == revision {
+            current.commands = None;
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[tauri::command]
@@ -969,8 +982,8 @@ async fn accept_clipboard_offer(
     offer_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let tx = { state.active_clipboard.read().await.clone() };
-    if let Some(tx) = tx {
+    let slot = state.active_clipboard.read().await;
+    if let Some(tx) = slot.as_ref().and_then(|viewer| viewer.commands.as_ref()) {
         let _ = tx.send(ClipboardCommand::AcceptOffer(offer_id));
     }
     Ok(())
@@ -981,8 +994,8 @@ async fn dismiss_clipboard_offer(
     offer_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let tx = { state.active_clipboard.read().await.clone() };
-    if let Some(tx) = tx {
+    let slot = state.active_clipboard.read().await;
+    if let Some(tx) = slot.as_ref().and_then(|viewer| viewer.commands.as_ref()) {
         let _ = tx.send(ClipboardCommand::DismissOffer(offer_id));
     }
     Ok(())
@@ -1021,6 +1034,8 @@ async fn open_remote_viewer(
             ));
         }
     }
+    let clip_slot = Arc::clone(&state.active_clipboard);
+    let mut current = clip_slot.write().await;
     if let Some(prev) = app.get_webview_window("viewer") {
         let _ = prev.close();
     }
@@ -1038,8 +1053,9 @@ async fn open_remote_viewer(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "p2p".to_string());
+    let viewer_id = uuid::Uuid::new_v4().to_string();
     let url = format!(
-        "index.html#viewer?ip={}&port={}&secret={}&target={}&controller={}&width={}&height={}&fps={}&bitrate={}&mode={}&mbps={}&rtt={}&route={}&viewOnly={}",
+        "index.html#viewer?viewerId={viewer_id}&ip={}&port={}&secret={}&target={}&controller={}&width={}&height={}&fps={}&bitrate={}&mode={}&mbps={}&rtt={}&route={}&viewOnly={}",
         url_encode_component(&target_ip),
         stream_port,
         url_encode_component(&mesh_secret),
@@ -1069,37 +1085,38 @@ async fn open_remote_viewer(
         .build()
         .map_err(|e| e.to_string())?;
 
-    // Mark this machine as "controlling" so it refuses incoming control while the viewer is open.
-    let _ = pipe_client::send_request(&IpcRequest::SetControllingTarget {
-        target: Some(target_name.clone()),
-    })
-    .await;
-
-    let clip_slot = Arc::clone(&state.active_clipboard);
-    if is_view_only {
-        stop_active_clipboard_sync(&clip_slot).await;
-    } else {
-        // Start independent bidirectional shared clipboard channel (text + images + files)
-        start_controller_clipboard_sync(
-            app.clone(),
-            Arc::clone(&clip_slot),
-            target_ip,
-            stream_port,
-            mesh_secret,
-        )
-        .await;
-    }
-
+    *current = Some(ViewerClipboard {
+        id: viewer_id.clone(),
+        endpoint: (!is_view_only).then(|| {
+            format!(
+                "ws://{target_ip}:{stream_port}/clipboard?secret={}",
+                url_encode_component(&mesh_secret)
+            )
+        }),
+        revision: 0,
+        commands: None,
+    });
+    let cleanup_slot = Arc::clone(&clip_slot);
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::Destroyed = event {
-            let slot_cleanup = Arc::clone(&clip_slot);
+            let cleanup = Arc::clone(&cleanup_slot);
+            let id = viewer_id.clone();
             tauri::async_runtime::spawn(async move {
-                stop_active_clipboard_sync(&slot_cleanup).await;
-                let _ = pipe_client::send_request(&IpcRequest::SetControllingTarget { target: None })
+                let mut slot = cleanup.write().await;
+                if slot.as_ref().is_some_and(|viewer| viewer.id == id) {
+                    *slot = None;
+                    let _ = pipe_client::send_request(&IpcRequest::SetControllingTarget {
+                        target: None,
+                    })
                     .await;
+                }
             });
         }
     });
+    let _ = pipe_client::send_request(&IpcRequest::SetControllingTarget {
+        target: Some(target_name),
+    })
+    .await;
     Ok(())
 }
 
@@ -1150,10 +1167,24 @@ async fn set_viewer_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -
 }
 
 #[tauri::command]
-async fn disconnect_session(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    stop_active_clipboard_sync(&state.active_clipboard).await;
+async fn disconnect_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    viewer_id: Option<String>,
+) -> Result<(), String> {
+    let mut current = state.active_clipboard.write().await;
+    if let Some(id) = viewer_id {
+        if !current.as_ref().is_some_and(|viewer| viewer.id == id) {
+            return Ok(());
+        }
+    }
+    *current = None;
+    if let Some(w) = app.get_webview_window("viewer") {
+        let _ = w.close();
+    }
     let _ = pipe_client::send_request(&IpcRequest::SetControllingTarget { target: None }).await;
     let _ = pipe_client::send_request(&IpcRequest::DisconnectSession).await;
+    drop(current);
     let active = {
         let mut guard = state.active_pairing.write().await;
         guard.take()
@@ -1164,9 +1195,6 @@ async fn disconnect_session(app: AppHandle, state: State<'_, AppState>) -> Resul
             .api
             .destroy_temp_pairing(&p.code, &p.session_token)
             .await;
-    }
-    if let Some(w) = app.get_webview_window("viewer") {
-        let _ = w.close();
     }
     if let Some(w) = app.get_webview_window("toolbar") {
         let _ = w.close();

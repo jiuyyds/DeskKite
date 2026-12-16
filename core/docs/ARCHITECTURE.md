@@ -4,7 +4,7 @@
 
 `main` 和各开发分支都保留 `core/`、`windows/`、`mac/`、`ios/`、`android/` 和 `linux/`。公共改动合入 `main` 后，各开发分支通过合并 `main` 获取更新。分支之间不会自动同步。客户端与它所引用的公共库可以由同一提交复现。
 
-根 Cargo 工作区默认构建 [freedesk-core](../README.md)。Windows 守护服务和本地 IPC 库是显式选择的成员。Windows Tauri 应用保留独立工作区，通过路径引用同一份核心库和 IPC 库。其余平台目录保存接入说明，尚无客户端工程。
+根 Cargo 工作区默认构建 [freedesk-core](../README.md)。Windows 守护服务、本地 IPC 库和 Apple 桥接库是显式选择的成员。Windows Tauri 应用与 Apple 组网库各使用独立的依赖锁，均通过路径引用同一份公共库。
 
 ## 连接如何建立
 
@@ -23,13 +23,19 @@
 | [windows/clipboard](../../windows/clipboard) | Windows 双向剪贴板引擎（Win32 监听、DIB/PNG 无损编解码、文件分块同步） |
 | [windows/ipc](../../windows/ipc) | 本机应用与守护服务之间的命名管道协议 |
 | [windows/daemon](../../windows/daemon) | 服务生命周期、网络进程、网关、DXGI/GDI 采集、Media Foundation 编码、隐私屏防窥、远程终端和系统输入 |
-| [mac](../../mac/README.md)、[ios](../../ios/README.md)、[android](../../android/README.md)、[linux](../../linux/README.md) | 对接各自的界面、权限、网络、音视频和输入接口 |
+| [apple](../../apple/README.md) | SwiftUI 账号和配对界面、Rust 桥接、EasyTier 用户态 TCP 转发、主控端视频解码和输入 |
+| [mac](../../mac/README.md) | ScreenCaptureKit 采集、VideoToolbox 编码、主机网关、键鼠、剪贴板与共享提示 |
+| [ios](../../ios/README.md) | iPhone、iPad 主控端资源。触控与外接设备适配位于 apple/Viewer |
+| [android](../../android/README.md)、[linux](../../linux/README.md) | 预留接入目录 |
+
+Apple 客户端将 TCP 套接字连接到本机的随机回环端口，由 EasyTier 内的 smoltcp 访问对端虚拟 IP。桥接库在此转发端口调用公共探测与能力检查函数，并用 `connection::select_tier` 计算初始画质。Mac 开启共享时只映射虚拟端口 48190 和 48191，停止后撤销监听及连接。iOS 不创建被控端映射。
 
 ## 互通与验证
 
 现有串流兼容 v0.2.1 消息格式，并在 `core/src/protocol` 中扩展了隐私屏控制（`set_privacy_screen` / `privacy_screen_state`）、独立 `/clipboard` 双向剪贴板通道与 `/terminal` 远程命令通道。视频包采用 14 字节小端头和 Annex B 负载，键值沿用现有虚拟键编码，各平台负责本机键值转换。协议扩展应兼容缺失的可选字段，并补充旧版报文测试。设备心跳按系统和处理器架构匹配更新，旧 Windows 客户端缺省架构按 x64 处理。
 
 - 在仓库根目录运行 `cargo test --locked -p freedesk-core -p freedesk-windows-ipc` 验证公共协议、连接和 Windows 本地通信。
+- 在 macOS 运行 `./apple/test.sh` 进行本机组网、网关握手、编解码与输入回传测试，构建步骤见 [Apple 端说明](../../apple/README.md)。
 - 在 Windows 运行 `windows/scripts/build-installer.ps1` 构建目标平台并自动执行 `windows/scripts/verify-release.ps1` 校验。详见[构建步骤](../../README.md#build)。
 - 服务端的本地 D1 初始化和 API 测试见[服务端说明](../server/README.md)。
 

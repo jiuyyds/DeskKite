@@ -123,3 +123,21 @@ fn pairing_roles_own_distinct_addresses_and_ignore_outdated_responses() {
     assert!(active.is_none());
     assert!(!apply_pairing_status(&mut active, &status));
 }
+
+#[tokio::test]
+async fn gateway_cannot_redirect_mesh_credentials() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let gateway = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = gateway.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = gateway.accept().await.unwrap();
+        let mut buf = [0; 4096];
+        assert!(socket.read(&mut buf).await.unwrap() > 0);
+        socket.write_all(b"HTTP/1.1 302 Found\r\nLocation: /other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+    });
+    let err = fetch_host_capabilities("127.0.0.1", port, "test-secret")
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("capabilities HTTP 302"));
+    server.await.unwrap();
+}

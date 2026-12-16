@@ -135,6 +135,7 @@ async fn probe_single_lan_candidate(
     let timeout = Duration::from_millis(LAN_PROBE_TIMEOUT_MS);
     let Ok(client) = reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout)
         .build()
     else {
@@ -400,6 +401,7 @@ pub async fn probe_remote_bandwidth_with_size(
 ) -> Result<ProbeMetrics, String> {
     let client = reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
         .build()
         .map_err(|e| e.to_string())?;
@@ -465,6 +467,7 @@ pub async fn fetch_host_capabilities_with_timeout(
 ) -> Result<HostCapabilities, String> {
     let client = reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout)
         .build()
         .map_err(|e| e.to_string())?;

@@ -414,7 +414,10 @@ async fn handle_stream_client(
     let mut query_map: HashMap<String, String> = HashMap::new();
     let mut req_path = String::new();
 
-    let ws_stream = tokio_tungstenite::accept_hdr_async(
+    let (stream, config) = freedesk_windows_clipboard::transport::prepare_socket(stream)
+        .await
+        .map_err(|e| format!("websocket request failed: {e}"))?;
+    let ws_stream = tokio_tungstenite::accept_hdr_async_with_config(
         stream,
         |req: &Request, resp: Response| -> Result<Response, tokio_tungstenite::tungstenite::http::Response<Option<String>>> {
             req_path = req.uri().path().to_string();
@@ -431,6 +434,7 @@ async fn handle_stream_client(
             }
             Ok(resp)
         },
+        config,
     )
     .await
     .map_err(|e| format!("websocket handshake failed: {e}"))?;

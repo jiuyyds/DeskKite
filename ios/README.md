@@ -1,9 +1,8 @@
 # SteedDesk for iPhone 和 iPad
 
-iPhone 与 iPad 共享一个 iOS 客户端，分别适配手机单屏布局和平板分栏布局、触控手势、外接键盘与指针。优先接入主控端，账号、配对、设备列表和串流协议复用[公共核心库](../core/README.md)。
+使用仓库根目录的 `DeskKite.xcodeproj`，选择 `DeskKite iOS` 方案。iPhone 与 iPad 共用一个主控端，最低支持 iOS / iPadOS 17。依赖、真机 SDK 编译和本地测试见 [Apple 客户端说明](../apple/README.md)。
 
-在安装 Xcode 和对应 Rust 目标的 Mac 上，从仓库根目录执行以下命令可编译真机架构的 Rust 库。Swift 绑定和应用工程待接入。
-
-```sh
-SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)" cargo build --locked -p freedesk-core --target aarch64-apple-ios
-```
+- 使用邮箱验证码或密码登录后，在「我的设备」连接同账号的在线 Windows 或 Mac 电脑。临时协助可免登录输入对方的六位配对码。
+- 紧凑屏幕使用标签栏，宽屏使用侧栏。在远程画面轻点为左键，长按或双指轻点为右键，单指拖拽，双指滚动，捏合缩放后可双指平移。
+- 支持外接键盘、指针及工具栏组合键。屏幕键盘可输入英文和数字。发送中文可在远程工具栏连接剪贴板，再选择发送本机内容并在远端粘贴。
+- iOS 不提供被控功能。应用进入后台时会断开当前远控，临时会话会请求销毁配对码。

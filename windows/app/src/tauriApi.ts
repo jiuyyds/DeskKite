@@ -85,8 +85,8 @@ export const api = {
     }),
   setViewerFullscreen: (fullscreen: boolean) =>
     invoke<void>("set_viewer_fullscreen", { fullscreen }),
-  setClipboardSyncEnabled: (enabled: boolean) =>
-    invoke<void>("set_clipboard_sync_enabled", { enabled }),
+  setClipboardSyncEnabled: (viewerId: string, enabled: boolean, revision: number) =>
+    invoke<boolean>("set_clipboard_sync_enabled", { viewerId, enabled, revision }),
   acceptClipboardOffer: (offerId: string) =>
     invoke<void>("accept_clipboard_offer", { offerId }),
   dismissClipboardOffer: (offerId: string) =>
@@ -158,7 +158,7 @@ export const api = {
     }),
   closeLanConsentWindow: () => invoke<void>("close_lan_consent_window"),
   getDisplayStatus: () => invoke<DisplayReport>("get_display_status"),
-  disconnectSession: () => invoke<void>("disconnect_session"),
+  disconnectSession: (viewerId?: string) => invoke<void>("disconnect_session", { viewerId }),
   openControlToolbar: (targetName: string) =>
     invoke<void>("open_control_toolbar", { targetName }),
   openControlledNotice: (controllerName: string) =>

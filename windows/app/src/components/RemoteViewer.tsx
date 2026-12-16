@@ -16,13 +16,11 @@ import {
   ShieldAlert,
   Sparkles,
   Terminal,
-  Volume2,
-  VolumeX,
   X,
 } from "lucide-react";
-import { RemoteAudioPlayer } from "../audioPlayer";
 import { useI18n } from "../i18n";
 import { api } from "../tauriApi";
+import { createClipboardSession } from "../clipboardSession";
 import type { ClipboardUiEvent, OcrRecognitionResult, QualityMode } from "../types";
 
 type SharpnessMode = "auto" | "strong" | "off";
@@ -94,7 +92,6 @@ class WebGlCasRenderer {
   private uTexSizeLoc: WebGLUniformLocation | null;
   private uSharpnessLoc: WebGLUniformLocation | null;
   private hasFrame = false;
-  private texAllocated = false;
   private verifiedUpload = false;
   private texWidth = 0;
   private texHeight = 0;
@@ -121,7 +118,6 @@ class WebGlCasRenderer {
       antialias: false,
       depth: false,
       stencil: false,
-      desynchronized: true,
       preserveDrawingBuffer: false,
       powerPreference: "high-performance",
     });
@@ -204,16 +200,7 @@ class WebGlCasRenderer {
     }
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
-    const sameSize =
-      this.texAllocated &&
-      this.texWidth === frame.displayWidth &&
-      this.texHeight === frame.displayHeight;
-    if (sameSize) {
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, frame);
-    } else {
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
-      this.texAllocated = true;
-    }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
     if (!this.verifiedUpload) {
       if (gl.getError() !== gl.NO_ERROR) {
         return false;
@@ -334,97 +321,17 @@ const EXTENDED_CODES = new Set([
   "Pause",
 ]);
 
-const CODE_TO_VK: Record<string, number> = {
-  Backspace: 0x08,
-  Tab: 0x09,
-  Enter: 0x0d,
-  NumpadEnter: 0x0d,
-  ShiftLeft: 0xa0,
-  ShiftRight: 0xa1,
-  ControlLeft: 0xa2,
-  ControlRight: 0xa3,
-  AltLeft: 0xa4,
-  AltRight: 0xa5,
-  Pause: 0x13,
-  CapsLock: 0x14,
-  Escape: 0x1b,
-  Space: 0x20,
-  PageUp: 0x21,
-  PageDown: 0x22,
-  End: 0x23,
-  Home: 0x24,
-  ArrowLeft: 0x25,
-  ArrowUp: 0x26,
-  ArrowRight: 0x27,
-  ArrowDown: 0x28,
-  PrintScreen: 0x2c,
-  Insert: 0x2d,
-  Delete: 0x2e,
-  MetaLeft: 0x5b,
-  MetaRight: 0x5c,
-  ContextMenu: 0x5d,
-  NumpadMultiply: 0x6a,
-  NumpadAdd: 0x6b,
-  NumpadSubtract: 0x6d,
-  NumpadDecimal: 0x6e,
-  NumpadDivide: 0x6f,
-  NumLock: 0x90,
-  ScrollLock: 0x91,
-  Semicolon: 0xba,
-  Equal: 0xbb,
-  Comma: 0xbc,
-  Minus: 0xbd,
-  Period: 0xbe,
-  Slash: 0xbf,
-  Backquote: 0xc0,
-  BracketLeft: 0xdb,
-  Backslash: 0xdc,
-  BracketRight: 0xdd,
-  Quote: 0xde,
-};
-
 function mapKeyboardVk(e: KeyboardEvent): { vk: number; extended: boolean } | null {
-  const code = e.code || "";
-  const extended = EXTENDED_CODES.has(code);
-
-  // Map physical KeyboardEvent.code FIRST so local Chinese/Japanese IME (which reports
-  // e.keyCode === 229 / VK_PROCESSKEY) never blocks typing into remote lockscreens or inputs.
-  if (code.startsWith("Digit") && code.length === 6) {
-    const ch = code.charCodeAt(5);
-    if (ch >= 0x30 && ch <= 0x39) {
-      return { vk: ch, extended: false };
-    }
-  }
-  if (code.startsWith("Key") && code.length === 4) {
-    const ch = code.charCodeAt(3);
-    if (ch >= 0x41 && ch <= 0x5a) {
-      return { vk: ch, extended: false };
-    }
-  }
-  if (code.startsWith("Numpad") && code.length === 7) {
-    const digit = code.charCodeAt(6) - 0x30;
-    if (digit >= 0 && digit <= 9) {
-      // When local user intends to enter a digit (NumLock on), send top-row digit VK so
-      // remote lockscreen PIN/password boxes accept it regardless of remote NumLock state.
-      if (e.key >= "0" && e.key <= "9") {
-        return { vk: 0x30 + digit, extended: false };
-      }
-      return { vk: 0x60 + digit, extended: false };
-    }
-  }
-  if (code.startsWith("F") && code.length >= 2 && code.length <= 3) {
-    const fnNum = Number(code.slice(1));
-    if (Number.isInteger(fnNum) && fnNum >= 1 && fnNum <= 24) {
-      return { vk: 0x6f + fnNum, extended: false };
-    }
-  }
-  if (code in CODE_TO_VK) {
-    return { vk: CODE_TO_VK[code], extended };
-  }
-
   const vk = e.keyCode || e.which;
-  if (!vk || vk === 229) return null;
-  return { vk, extended };
+  if (!vk) return null;
+  let mappedVk = vk;
+  if (e.code === "ShiftLeft") mappedVk = 0xa0;
+  else if (e.code === "ShiftRight") mappedVk = 0xa1;
+  else if (e.code === "ControlLeft") mappedVk = 0xa2;
+  else if (e.code === "ControlRight") mappedVk = 0xa3;
+  else if (e.code === "AltLeft") mappedVk = 0xa4;
+  else if (e.code === "AltRight") mappedVk = 0xa5;
+  return { vk: mappedVk, extended: EXTENDED_CODES.has(e.code) };
 }
 
 function sendMouseMovePacket(ws: WebSocket, nx: number, ny: number) {
@@ -499,6 +406,12 @@ export function RemoteViewer() {
   const targetIp = params.get("ip") || "127.0.0.1";
   const streamPort = Number(params.get("port") || 48191);
   const secret = params.get("secret") || "";
+  const viewerId = params.get("viewerId") || "";
+  const clipboard = useMemo(
+    () => createClipboardSession((enabled, revision) =>
+      api.setClipboardSyncEnabled(viewerId, enabled, revision)),
+    [viewerId],
+  );
   const targetName = params.get("target") || t("defaultTarget");
   const controllerName = params.get("controller") || "SteedDesk";
   const initWidth = Number(params.get("width") ?? 0);
@@ -556,12 +469,6 @@ export function RemoteViewer() {
   const [clipboardEnabled, setClipboardEnabled] = useState(true);
   const [clipToast, setClipToast] = useState<ClipboardUiEvent | null>(null);
   const clipToastTimerRef = useRef<number | null>(null);
-
-  // Remote Audio (WASAPI -> Controller, host speakers muted by default)
-  const [audioMuted, setAudioMuted] = useState(false);
-  const [hostAudioMuted, setHostAudioMuted] = useState(true);
-  const [audioConnected, setAudioConnected] = useState(false);
-  const audioPlayerRef = useRef<RemoteAudioPlayer | null>(null);
 
   // Privacy Screen (Curtain Mode)
   const [privacyActive, setPrivacyActive] = useState(false);
@@ -912,7 +819,7 @@ export function RemoteViewer() {
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | null = null;
-    void listen<ClipboardUiEvent>("clipboard-event", (event) => {
+    void listen<ClipboardUiEvent>(`clipboard-event-${viewerId}`, (event) => {
       if (disposed) return;
       const ev = event.payload;
       if (ev.kind === "loopback_skipped") return;
@@ -940,7 +847,7 @@ export function RemoteViewer() {
         window.clearTimeout(clipToastTimerRef.current);
       }
     };
-  }, []);
+  }, [viewerId]);
 
   function formatBytesUi(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`;
@@ -949,12 +856,11 @@ export function RemoteViewer() {
     return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   }
 
-  async function toggleClipboardSync() {
+  function toggleClipboardSync() {
     const next = !clipboardEnabled;
     setClipboardEnabled(next);
-    try {
-      await api.setClipboardSyncEnabled(next);
-    } catch {}
+    clipboard.enable(next);
+    if (!next) setClipToast(null);
   }
 
   async function handleAcceptClipOffer(offerId: string) {
@@ -1127,6 +1033,8 @@ export function RemoteViewer() {
     let configuredHeight = 0;
     let lastReportedFps = 0;
     let activeWs: WebSocket | null = null;
+    const endClipboard = () => clipboard.stream(false);
+    window.addEventListener("pagehide", endClipboard);
 
     const fpsTimer = setInterval(() => {
       lastReportedFps = decodedFramesInWindow;
@@ -1144,7 +1052,7 @@ export function RemoteViewer() {
           }),
         );
       }
-    }, 250);
+    }, 500);
 
     function ensureDecoder(codec: string, width = 0, height = 0) {
       const effWidth = width > 0 ? width : currentStreamSizeRef.current.width;
@@ -1201,7 +1109,7 @@ export function RemoteViewer() {
             let rendered = false;
             const glRenderer = glRendererRef.current;
             if (glRenderer && !glRenderer.isLost()) {
-              const phys = canvasPhysSizeRef.current;
+              const phys = syncCanvasToStage(canvas) ?? canvasPhysSizeRef.current;
               const eff = computeEffectiveSharpness(
                 sharpnessModeRef.current,
                 frame.displayWidth,
@@ -1289,7 +1197,7 @@ export function RemoteViewer() {
       const wsUrl =
         `ws://${targetIp}:${streamPort}/stream` +
         `?secret=${encodeURIComponent(secret)}` +
-        `&controller=${encodeURIComponent(controllerName)}` +
+        `&controller=${encodeURIComponent(controllerName)}&controller_os=windows` +
         `&width=${initWidth}&height=${initHeight}&fps=${initFps}&bitrate=${initBitrate}` +
         `&codecs=${encodeURIComponent(codecs)}&abr=${initMode === "auto" ? 1 : 0}` +
         `&view_only=${viewOnly ? 1 : 0}`;
@@ -1324,9 +1232,15 @@ export function RemoteViewer() {
               target_kbps?: number;
               rtt_ms?: number;
               active?: boolean;
+              clipboard_enabled?: boolean;
+              enabled?: boolean;
               reason?: string;
               message?: string;
             };
+            if (msg.type === "clipboard_state") {
+              if (typeof msg.enabled === "boolean") clipboard.host(msg.enabled);
+              return;
+            }
             if (msg.type === "privacy_screen_state") {
               const active = Boolean(msg.active);
               setPrivacyActive(active);
@@ -1361,6 +1275,7 @@ export function RemoteViewer() {
               return;
             }
             if (msg.type === "hello") {
+              if (!viewOnly && ws.readyState === WebSocket.OPEN) clipboard.stream(true, msg.clipboard_enabled);
               if (msg.encoder) setEncoderLabel(msg.encoder);
               if (msg.codec_family) setLiveCodecFamily(msg.codec_family);
               if (msg.src_width && msg.src_height) {
@@ -1391,6 +1306,7 @@ export function RemoteViewer() {
               }
               ensureDecoder(msg.codec || "avc1.4D0028", msg.width ?? 0, msg.height ?? 0);
             } else if (msg.type === "error") {
+              endClipboard();
               setConnState("error");
               setStatusError(msg.message || "Remote stream error");
             }
@@ -1452,6 +1368,7 @@ export function RemoteViewer() {
 
       ws.onerror = () => {
         if (!closed) {
+          endClipboard();
           setConnState("error");
           setStatusError("WebSocket connection error");
         }
@@ -1459,6 +1376,7 @@ export function RemoteViewer() {
 
       ws.onclose = () => {
         if (!closed) {
+          endClipboard();
           setPrivacyActive(false);
           setConnState("closed");
         }
@@ -1467,6 +1385,8 @@ export function RemoteViewer() {
 
     return () => {
       closed = true;
+      window.removeEventListener("pagehide", endClipboard);
+      endClipboard();
       clearInterval(fpsTimer);
       clearInterval(statsTimer);
       try {
@@ -1478,37 +1398,7 @@ export function RemoteViewer() {
         } catch {}
       }
     };
-  }, [targetIp, streamPort, secret, controllerName, initWidth, initHeight, initFps, initBitrate, initMode]);
-
-  useEffect(() => {
-    if (connState !== "streaming") {
-      audioPlayerRef.current?.dispose();
-      audioPlayerRef.current = null;
-      setAudioConnected(false);
-      return;
-    }
-
-    const audioCodec = routeKind === "lan" ? "pcm16" : "ima_adpcm";
-    const muteHostParam = viewOnly ? "0" : "1";
-    const audioUrl =
-      `ws://${targetIp}:${streamPort}/audio` +
-      `?secret=${encodeURIComponent(secret)}&mute_host=${muteHostParam}&codec=${audioCodec}`;
-
-    const player = new RemoteAudioPlayer(audioUrl, !viewOnly, (st) => {
-      setAudioConnected(st.connected);
-      setHostAudioMuted(st.hostMuted);
-    });
-    player.setLocalMuted(audioMuted);
-    audioPlayerRef.current = player;
-
-    return () => {
-      player.dispose();
-      if (audioPlayerRef.current === player) {
-        audioPlayerRef.current = null;
-      }
-      setAudioConnected(false);
-    };
-  }, [connState, targetIp, streamPort, secret, routeKind, viewOnly]);
+  }, [targetIp, streamPort, secret, controllerName, initWidth, initHeight, initFps, initBitrate, initMode, viewOnly, clipboard]);
 
   useEffect(() => {
     const onPointerLockChange = () => {
@@ -1582,7 +1472,6 @@ export function RemoteViewer() {
       }
       if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
       if (isLocalInputFocused(e.target)) return;
-      audioPlayerRef.current?.unlock();
       const mapped = mapKeyboardVk(e);
       if (!mapped) return;
       e.preventDefault();
@@ -1593,7 +1482,6 @@ export function RemoteViewer() {
       if (ocrSelectingRef.current || viewOnly) return;
       if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
       if (isLocalInputFocused(e.target)) return;
-      audioPlayerRef.current?.unlock();
       const mapped = mapKeyboardVk(e);
       if (!mapped) return;
       e.preventDefault();
@@ -1652,7 +1540,6 @@ export function RemoteViewer() {
   function handleMouseDown(e: React.MouseEvent<HTMLCanvasElement>) {
     e.preventDefault();
     canvasRef.current?.focus();
-    audioPlayerRef.current?.unlock();
     if (viewOnly || !wsRef.current) return;
     if (document.pointerLockElement === canvasRef.current) {
       sendMouseButtonRelativePacket(wsRef.current, e.button, true);
@@ -1744,30 +1631,15 @@ export function RemoteViewer() {
     } catch {}
   }
 
-  function toggleLocalAudioMute() {
-    const next = !audioMuted;
-    setAudioMuted(next);
-    audioPlayerRef.current?.setLocalMuted(next);
-  }
-
-  function toggleHostSpeakerMute() {
-    if (viewOnly) return;
-    const next = !hostAudioMuted;
-    setHostAudioMuted(next);
-    audioPlayerRef.current?.setHostMuted(next);
-  }
-
   async function handleDisconnect() {
-    audioPlayerRef.current?.dispose();
-    audioPlayerRef.current = null;
+    clipboard.stream(false);
     try {
       wsRef.current?.close();
     } catch {}
     try {
       termWsRef.current?.close();
     } catch {}
-    await api.disconnectSession();
-    await api.closeCurrentWindow();
+    await api.disconnectSession(viewerId);
   }
 
   const showTopbar = !isFullscreen || topbarHovered || connState !== "streaming";
@@ -1827,7 +1699,7 @@ export function RemoteViewer() {
               <button
                 type="button"
                 className={`toolbar-btn ${clipboardEnabled ? "active" : ""}`}
-                onClick={() => void toggleClipboardSync()}
+                onClick={toggleClipboardSync}
                 title={t("clipboardSyncTitle")}
               >
                 <Clipboard size={14} />
@@ -1892,39 +1764,6 @@ export function RemoteViewer() {
                 </span>
               </button>
             </>
-          )}
-
-          <button
-            type="button"
-            className={`toolbar-btn ${!audioMuted && audioConnected ? "active" : ""}`}
-            disabled={connState !== "streaming"}
-            onClick={toggleLocalAudioMute}
-            title={
-              audioMuted
-                ? t("unmute")
-                : hostAudioMuted
-                  ? `${t("mute")} · ${t("audioBadge")}`
-                  : t("mute")
-            }
-          >
-            {audioMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-            <span className="btn-label-collapsible">
-              {audioMuted ? t("mute") : t("audioTitle")}
-            </span>
-          </button>
-
-          {!viewOnly && audioConnected && (
-            <button
-              type="button"
-              className={`toolbar-btn ${hostAudioMuted ? "active" : ""}`}
-              onClick={toggleHostSpeakerMute}
-              title={t("audioDesc")}
-            >
-              {hostAudioMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
-              <span className="btn-label-collapsible">
-                {hostAudioMuted ? "被控静音" : "被控外放"}
-              </span>
-            </button>
           )}
 
           <button
