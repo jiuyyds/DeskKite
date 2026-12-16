@@ -45,6 +45,33 @@ export function extractRequestMeta(request: Request): {
   };
 }
 
+function shouldRecordAuditLog(rec: TelemetryRecord): boolean {
+  // Always record errors (4xx/5xx) and all admin actions
+  if (rec.status >= 400 || rec.path.startsWith("/api/admin/")) {
+    return true;
+  }
+  // Skip high-frequency polling/heartbeat/read-only endpoints from per-request detail logs
+  // (they are still counted in api_traffic_hourly) to keep D1 row reads & storage minimal.
+  if (rec.method === "GET") {
+    if (
+      rec.path === "/api/health" ||
+      rec.path === "/api/devices" ||
+      rec.path === "/api/me" ||
+      rec.path === "/api/network/bootstrap" ||
+      rec.path === "/api/updates/latest"
+    ) {
+      return false;
+    }
+  }
+  if (
+    rec.method === "POST" &&
+    (rec.path.endsWith("/heartbeat") || rec.path === "/api/pairing/status")
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export async function recordRequestTelemetry(env: Env, rec: TelemetryRecord): Promise<void> {
   try {
     const nowSec = Math.floor(Date.now() / 1000);
@@ -55,7 +82,7 @@ export async function recordRequestTelemetry(env: Env, rec: TelemetryRecord): Pr
     const latency = Math.max(0, Math.round(rec.latencyMs));
     const bytesOut = Math.max(0, Math.round(rec.bytesOut));
 
-    await env.DB.batch([
+    const stmts: D1PreparedStatement[] = [
       env.DB.prepare(
         `INSERT INTO api_traffic_hourly (
            bucket_hour, route_group, requests, errors_4xx, errors_5xx, bytes_out, total_latency_ms, max_latency_ms
@@ -68,32 +95,39 @@ export async function recordRequestTelemetry(env: Env, rec: TelemetryRecord): Pr
            total_latency_ms = total_latency_ms + excluded.total_latency_ms,
            max_latency_ms = MAX(max_latency_ms, excluded.max_latency_ms)`,
       ).bind(bucketHour, routeGroup, err4xx, err5xx, bytesOut, latency, latency),
-      env.DB.prepare(
-        `INSERT INTO api_request_logs (
-           ts, method, path, route_group, status, latency_ms, bytes_out, ip, country, colo, user_agent, actor, detail
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(
-        nowSec,
-        rec.method.slice(0, 12),
-        rec.path.slice(0, 256),
-        routeGroup,
-        rec.status,
-        latency,
-        bytesOut,
-        rec.ip,
-        rec.country,
-        rec.colo,
-        rec.userAgent,
-        rec.actor ?? null,
-        rec.detail ?? null,
-      ),
-    ]);
+    ];
 
-    // Opportunistic lightweight pruning (~1% of requests) so D1 never bloats unboundedly
+    if (shouldRecordAuditLog(rec)) {
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO api_request_logs (
+             ts, method, path, route_group, status, latency_ms, bytes_out, ip, country, colo, user_agent, actor, detail
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          nowSec,
+          rec.method.slice(0, 12),
+          rec.path.slice(0, 256),
+          routeGroup,
+          rec.status,
+          latency,
+          bytesOut,
+          rec.ip,
+          rec.country,
+          rec.colo,
+          rec.userAgent,
+          rec.actor ?? null,
+          rec.detail ?? null,
+        ),
+      );
+    }
+
+    await env.DB.batch(stmts);
+
+    // Opportunistic lightweight pruning (~0.4% of requests) keeping audit logs to 3 days
     const rand = new Uint8Array(1);
     crypto.getRandomValues(rand);
-    if (rand[0] < 3) {
-      const logCutoff = nowSec - 14 * 86400;
+    if (rand[0] < 1) {
+      const logCutoff = nowSec - 3 * 86400;
       const trafficCutoff = nowSec - 90 * 86400;
       await env.DB.batch([
         env.DB.prepare("DELETE FROM api_request_logs WHERE ts < ?").bind(logCutoff),

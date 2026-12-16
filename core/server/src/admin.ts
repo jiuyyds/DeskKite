@@ -9,7 +9,7 @@ import {
   verifyPassword,
 } from "./crypto";
 import { errorJson, extractBearerToken, json, readJsonBody } from "./http";
-import { listAllSettings, loadRuntimeConfig } from "./settings";
+import { invalidateRuntimeConfigCache, listAllSettings, loadRuntimeConfig } from "./settings";
 import { extractRequestMeta } from "./telemetry";
 import type {
   AdminJwtPayload,
@@ -248,6 +248,13 @@ async function getR2Summary(env: Env): Promise<{ configured: boolean; count: num
   }
 }
 
+const ADMIN_OVERVIEW_CACHE_TTL_MS = 30_000;
+let adminOverviewCache: { payload: Record<string, unknown>; expiresAt: number } | null = null;
+
+function clearAdminOverviewCache(): void {
+  adminOverviewCache = null;
+}
+
 export async function handleAdminRoutes(
   request: Request,
   env: Env,
@@ -356,7 +363,12 @@ export async function handleAdminRoutes(
 
   // ==================== OVERVIEW & TRAFFIC ====================
   if (method === "GET" && path === "/api/admin/overview") {
-    const now = Math.floor(Date.now() / 1000);
+    const nowMs = Date.now();
+    const bypassCache = url.searchParams.get("refresh") === "1";
+    if (!bypassCache && adminOverviewCache && nowMs < adminOverviewCache.expiresAt) {
+      return { actor, response: json(adminOverviewCache.payload) };
+    }
+    const now = Math.floor(nowMs / 1000);
     const config = await loadRuntimeConfig(env);
     const onlineCutoff = now - config.deviceOnlineThresholdSeconds;
     const h24Cutoff = now - 24 * 3600;
@@ -482,53 +494,58 @@ export async function handleAdminRoutes(
     const req24 = traffic24h?.requests ?? 0;
     const avgLatency24 = req24 > 0 ? Math.round((traffic24h?.total_latency_ms ?? 0) / req24) : 0;
 
+    const overviewPayload = {
+      ok: true,
+      server_time: now,
+      environment: env.ENVIRONMENT ?? "production",
+      bindings: {
+        d1: true,
+        r2: Boolean(env.RELEASES_BUCKET),
+        update_hub: Boolean(env.UPDATE_HUB),
+        resend_mail: Boolean(env.RESEND_API_KEY),
+        update_admin_token: Boolean(env.UPDATE_ADMIN_TOKEN),
+      },
+      maintenance_mode: config.maintenanceMode,
+      counts: {
+        users: usersCount?.total ?? 0,
+        devices_total: devicesStats?.total ?? 0,
+        devices_online: devicesStats?.online ?? 0,
+        devices_allow_remote: devicesStats?.allow_remote ?? 0,
+        public_nodes_total: nodesStats?.total ?? 0,
+        public_nodes_enabled: nodesStats?.enabled ?? 0,
+        pairings_total: pairingsStats?.total ?? 0,
+        pairings_active: pairingsStats?.active ?? 0,
+        releases_total: releasesCount?.total ?? 0,
+        sessions_total: tokensStats?.total ?? 0,
+        sessions_active: tokensStats?.active ?? 0,
+        active_otps: otpsCount?.total ?? 0,
+        ws_online_clients: onlineWs.count,
+      },
+      traffic_24h: {
+        requests: req24,
+        errors_4xx: traffic24h?.errors_4xx ?? 0,
+        errors_5xx: traffic24h?.errors_5xx ?? 0,
+        bytes_out: traffic24h?.bytes_out ?? 0,
+        avg_latency_ms: avgLatency24,
+        max_latency_ms: traffic24h?.max_latency_ms ?? 0,
+      },
+      traffic_7d: {
+        requests: traffic7d?.requests ?? 0,
+        bytes_out: traffic7d?.bytes_out ?? 0,
+      },
+      r2: r2Summary,
+      os_breakdown: osBreakdown.results ?? [],
+      online_clients: onlineWs.clients.slice(0, 50),
+      online_threshold_seconds: config.deviceOnlineThresholdSeconds,
+      account_devices: accountDevices,
+    };
+    adminOverviewCache = {
+      payload: overviewPayload,
+      expiresAt: Date.now() + ADMIN_OVERVIEW_CACHE_TTL_MS,
+    };
     return {
       actor,
-      response: json({
-        ok: true,
-        server_time: now,
-        environment: env.ENVIRONMENT ?? "production",
-        bindings: {
-          d1: true,
-          r2: Boolean(env.RELEASES_BUCKET),
-          update_hub: Boolean(env.UPDATE_HUB),
-          resend_mail: Boolean(env.RESEND_API_KEY),
-          update_admin_token: Boolean(env.UPDATE_ADMIN_TOKEN),
-        },
-        maintenance_mode: config.maintenanceMode,
-        counts: {
-          users: usersCount?.total ?? 0,
-          devices_total: devicesStats?.total ?? 0,
-          devices_online: devicesStats?.online ?? 0,
-          devices_allow_remote: devicesStats?.allow_remote ?? 0,
-          public_nodes_total: nodesStats?.total ?? 0,
-          public_nodes_enabled: nodesStats?.enabled ?? 0,
-          pairings_total: pairingsStats?.total ?? 0,
-          pairings_active: pairingsStats?.active ?? 0,
-          releases_total: releasesCount?.total ?? 0,
-          sessions_total: tokensStats?.total ?? 0,
-          sessions_active: tokensStats?.active ?? 0,
-          active_otps: otpsCount?.total ?? 0,
-          ws_online_clients: onlineWs.count,
-        },
-        traffic_24h: {
-          requests: req24,
-          errors_4xx: traffic24h?.errors_4xx ?? 0,
-          errors_5xx: traffic24h?.errors_5xx ?? 0,
-          bytes_out: traffic24h?.bytes_out ?? 0,
-          avg_latency_ms: avgLatency24,
-          max_latency_ms: traffic24h?.max_latency_ms ?? 0,
-        },
-        traffic_7d: {
-          requests: traffic7d?.requests ?? 0,
-          bytes_out: traffic7d?.bytes_out ?? 0,
-        },
-        r2: r2Summary,
-        os_breakdown: osBreakdown.results ?? [],
-        online_clients: onlineWs.clients.slice(0, 50),
-        online_threshold_seconds: config.deviceOnlineThresholdSeconds,
-        account_devices: accountDevices,
-      }),
+      response: json(overviewPayload),
     };
   }
 
@@ -1918,6 +1935,8 @@ export async function handleAdminRoutes(
         );
       }
       await env.DB.batch(stmts);
+      invalidateRuntimeConfigCache();
+      clearAdminOverviewCache();
       const updated = await listAllSettings(env);
       return {
         actor,
@@ -1975,6 +1994,7 @@ export async function handleAdminRoutes(
     const key = decodeURIComponent(settingMatch[1]);
     const res = await env.DB.prepare("DELETE FROM system_settings WHERE key = ?").bind(key).run();
     if (!res.meta?.changes) return { actor, response: errorJson("NOT_FOUND", "参数项不存在", 404) };
+    invalidateRuntimeConfigCache();
     return { actor, response: json({ ok: true, deleted_key: key }) };
   }
 

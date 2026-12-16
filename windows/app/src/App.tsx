@@ -79,8 +79,17 @@ function MainApp() {
   useEffect(() => {
     void loadAll();
     const deviceTimer = setInterval(() => {
+      // Skip cloud device-list polling while the window is hidden in the system tray
+      // to avoid unnecessary D1 reads; refresh immediately when brought back to foreground.
+      if (document.hidden) return;
       void loadAll();
-    }, 15_000);
+    }, 45_000);
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        void loadAll();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     const bootstrapTimer = setInterval(async () => {
       try {
         const b = await api.getBootstrap();
@@ -92,6 +101,7 @@ function MainApp() {
     return () => {
       clearInterval(deviceTimer);
       clearInterval(bootstrapTimer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [loadAll, applyBootstrap]);
 

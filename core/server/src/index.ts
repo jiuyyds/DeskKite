@@ -936,12 +936,25 @@ function formatRelease(row: AppReleaseRow, origin: string): ReleasePayload {
   };
 }
 
+const LATEST_RELEASE_CACHE_TTL_MS = 60_000;
+const latestReleaseCache = new Map<string, { value: AppReleaseRow | null; expiresAt: number }>();
+
+export function invalidateLatestReleaseCache(): void {
+  latestReleaseCache.clear();
+}
+
 async function queryLatestRelease(
   env: Env,
   platform: string,
   arch: string,
   origin: string,
 ): Promise<ReleasePayload | null> {
+  const key = `${platform}:${arch}`;
+  const nowMs = Date.now();
+  const cached = latestReleaseCache.get(key);
+  if (cached && nowMs < cached.expiresAt) {
+    return cached.value ? formatRelease(cached.value, origin) : null;
+  }
   try {
     const row = await env.DB.prepare(
       `SELECT * FROM app_releases
@@ -951,7 +964,9 @@ async function queryLatestRelease(
     )
       .bind(platform, arch)
       .first<AppReleaseRow>();
-    return row ? formatRelease(row, origin) : null;
+    const val = row ?? null;
+    latestReleaseCache.set(key, { value: val, expiresAt: nowMs + LATEST_RELEASE_CACHE_TTL_MS });
+    return val ? formatRelease(val, origin) : null;
   } catch {
     return null;
   }
@@ -1087,6 +1102,8 @@ async function handleAdminPublishRelease(request: Request, env: Env): Promise<Re
   )
     .bind(version, build, platform, arch, kind, r2Key, sha256, sizeBytes, notes, mandatory, now)
     .run();
+
+  invalidateLatestReleaseCache();
 
   const origin = new URL(request.url).origin;
   const release: ReleasePayload = {

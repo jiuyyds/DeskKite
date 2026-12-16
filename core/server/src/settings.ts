@@ -53,7 +53,19 @@ function parseBool(raw: string | undefined, fallback: boolean): boolean {
   return fallback;
 }
 
+const RUNTIME_CONFIG_CACHE_TTL_MS = 60_000;
+let runtimeConfigCache: { value: RuntimeConfig; expiresAt: number } | null = null;
+
+export function invalidateRuntimeConfigCache(): void {
+  runtimeConfigCache = null;
+}
+
 export async function loadRuntimeConfig(env: Env): Promise<RuntimeConfig> {
+  const nowMs = Date.now();
+  if (runtimeConfigCache && nowMs < runtimeConfigCache.expiresAt) {
+    return runtimeConfigCache.value;
+  }
+
   const base: RuntimeConfig = {
     ...DEFAULT_RUNTIME_CONFIG,
     mailFrom: env.MAIL_FROM ?? DEFAULT_RUNTIME_CONFIG.mailFrom,
@@ -69,7 +81,7 @@ export async function loadRuntimeConfig(env: Env): Promise<RuntimeConfig> {
       map.set(row.key, row.value);
     }
 
-    return {
+    const parsed: RuntimeConfig = {
       accessTokenTtlSeconds: parseNum(map.get("access_token_ttl_seconds"), base.accessTokenTtlSeconds, 60, 30 * 86400),
       refreshTokenTtlSeconds: parseNum(map.get("refresh_token_ttl_seconds"), base.refreshTokenTtlSeconds, 300, 365 * 86400),
       otpTtlSeconds: parseNum(map.get("otp_ttl_seconds"), base.otpTtlSeconds, 60, 3600),
@@ -92,6 +104,8 @@ export async function loadRuntimeConfig(env: Env): Promise<RuntimeConfig> {
       auditLogRetentionDays: parseNum(map.get("audit_log_retention_days"), base.auditLogRetentionDays, 1, 365),
       trafficRetentionDays: parseNum(map.get("traffic_retention_days"), base.trafficRetentionDays, 7, 730),
     };
+    runtimeConfigCache = { value: parsed, expiresAt: nowMs + RUNTIME_CONFIG_CACHE_TTL_MS };
+    return parsed;
   } catch {
     // Graceful fallback before 0007 migration is applied
     return base;
