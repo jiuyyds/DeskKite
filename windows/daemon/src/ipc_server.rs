@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use freedesk_core::api::{
     derive_stable_device_id, ApiClient, ApiError, AuthSessionResponse, PatchDeviceRequest,
@@ -43,6 +43,76 @@ const DEFAULT_PUBLIC_NODES: &[&str] = &[
     "tcp://et.sumnight.top:11010",
 ];
 
+fn parse_peer_uri_host_port(uri: &str) -> Option<(String, u16)> {
+    let trimmed = uri.trim();
+    let (scheme, rest) = trimmed.split_once("://")?;
+    let authority = rest.split('/').next()?.trim();
+    if authority.is_empty() {
+        return None;
+    }
+    if let Some((host, port_str)) = authority.rsplit_once(':') {
+        if let Ok(port) = port_str.parse::<u16>() {
+            return Some((host.trim_matches(['[', ']']).to_string(), port));
+        }
+    }
+    let default_port = match scheme.to_ascii_lowercase().as_str() {
+        "wss" | "https" => 443,
+        "ws" | "http" => 80,
+        _ => 11010,
+    };
+    Some((authority.trim_matches(['[', ']']).to_string(), default_port))
+}
+
+async fn select_fastest_peer_uris(uris: Vec<String>, max_keep: usize) -> Vec<String> {
+    if uris.len() <= max_keep || max_keep == 0 {
+        return uris;
+    }
+    let mut set = tokio::task::JoinSet::new();
+    for (idx, uri) in uris.iter().cloned().enumerate() {
+        set.spawn(async move {
+            let Some((host, port)) = parse_peer_uri_host_port(&uri) else {
+                return (idx, uri, None);
+            };
+            let t0 = Instant::now();
+            let ok = tokio::time::timeout(
+                Duration::from_millis(1200),
+                tokio::net::TcpStream::connect((host.as_str(), port)),
+            )
+            .await
+            .is_ok_and(|r| r.is_ok());
+            let rtt = ok.then(|| t0.elapsed());
+            (idx, uri, rtt)
+        });
+    }
+
+    let mut reachable: Vec<(Duration, usize, String)> = Vec::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok((idx, uri, Some(rtt))) = res {
+            reachable.push((rtt, idx, uri));
+        }
+    }
+    if reachable.len() < 2 {
+        return uris;
+    }
+    reachable.sort_by_key(|(rtt, idx, _)| (*rtt, *idx));
+    let selected: Vec<String> = reachable
+        .into_iter()
+        .take(max_keep)
+        .map(|(_, _, uri)| uri)
+        .collect();
+    info!("Selected fastest EasyTier public nodes: {:?}", selected);
+    selected
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingAuthLogin {
+    pub auth: AuthSessionResponse,
+    pub device_id: String,
+    pub device_name: String,
+    pub hostname: String,
+    pub created_at: Instant,
+}
+
 #[derive(Debug)]
 pub struct DaemonState {
     pub api: ApiClient,
@@ -63,6 +133,7 @@ pub struct DaemonState {
     pub mesh_peers: Vec<MeshPeerStatus>,
     pub active_mesh_secret: Option<String>,
     pub easytier_error: Option<String>,
+    pub pending_auth: Option<PendingAuthLogin>,
 }
 
 impl DaemonState {
@@ -164,6 +235,7 @@ pub async fn start_account_mesh_if_possible(ctx: &DaemonContext) {
     if peer_uris.is_empty() {
         peer_uris = DEFAULT_PUBLIC_NODES.iter().map(|s| (*s).to_string()).collect();
     }
+    let peer_uris = select_fastest_peer_uris(peer_uris, 3).await;
 
     let seed = dev_id.clone().unwrap_or_else(|| dev_name.clone());
     let ipv4_cidr = derive_deterministic_ipv4(&seed);
@@ -388,6 +460,7 @@ async fn complete_auth_session(
     device_id: String,
     device_name: String,
     hostname: String,
+    evict_device_id: Option<String>,
 ) -> IpcResponse {
     let lan_ips = collect_lan_ip_strings();
     let machine_id = { ctx.state.read().await.local_machine_id.clone() };
@@ -397,7 +470,7 @@ async fn complete_auth_session(
             &RegisterDeviceRequest {
                 id: Some(device_id.clone()),
                 device_name: device_name.clone(),
-                hostname,
+                hostname: hostname.clone(),
                 os: freedesk_core::api::PLATFORM.into(),
                 device_pubkey: None,
                 machine_id: Some(machine_id),
@@ -405,11 +478,31 @@ async fn complete_auth_session(
                 lan_ips: lan_ips.clone(),
                 allow_remote: true,
                 prefer_virtual_display: false,
+                evict_device_id,
             },
         )
         .await
     {
         Ok(dev) => dev,
+        Err(ApiError::DeviceLimitReached {
+            max_devices,
+            message,
+            devices,
+        }) => {
+            let mut guard = ctx.state.write().await;
+            guard.pending_auth = Some(PendingAuthLogin {
+                auth,
+                device_id,
+                device_name,
+                hostname,
+                created_at: Instant::now(),
+            });
+            return IpcResponse::DeviceLimitReached {
+                max_devices,
+                message,
+                devices,
+            };
+        }
         Err(e) => {
             return IpcResponse::Error {
                 code: "DEVICE_REGISTER_FAILED".to_string(),
@@ -442,6 +535,7 @@ async fn complete_auth_session(
     let access_tok = auth.access_token.clone();
     let status = {
         let mut guard = ctx.state.write().await;
+        guard.pending_auth = None;
         guard.access_token = Some(auth.access_token);
         guard.session = Some(stored);
         guard.lan_ips = lan_ips.clone();
@@ -520,6 +614,7 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             } else {
                 peer_uris
             };
+            let peers = select_fastest_peer_uris(peers, 3).await;
             let (res, assigned_ip) = {
                 let mut easy = ctx.easy.lock().await;
                 let res = easy
@@ -574,6 +669,58 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             start_account_mesh_if_possible(ctx).await;
             IpcResponse::Ok
         }
+        IpcRequest::WaitP2pReady {
+            target_ip,
+            timeout_ms,
+        } => {
+            let target = target_ip.trim().to_string();
+            let max_wait = Duration::from_millis(timeout_ms.clamp(500, 6_000));
+            let deadline = Instant::now() + max_wait;
+
+            let query_now = || async {
+                let mut easy = ctx.easy.lock().await;
+                if !easy.is_active() {
+                    return Vec::new();
+                }
+                easy.query_peers().await.unwrap_or_default()
+            };
+
+            let mut peers = query_now().await;
+            let mut is_p2p = peers.iter().any(|p| p.ipv4 == target && p.is_p2p);
+
+            if !is_p2p && !target.is_empty() && target != "127.0.0.1" {
+                // Send a lightweight ping to wake EasyTier's route & trigger NAT hole punching.
+                let ping_ip = target.clone();
+                let gw_port = crate::host_gateway::gateway_port();
+                tokio::spawn(async move {
+                    if let Ok(client) = reqwest::Client::builder()
+                        .no_proxy()
+                        .timeout(Duration::from_millis(1200))
+                        .build()
+                    {
+                        let _ = client
+                            .get(format!("http://{ping_ip}:{gw_port}/probe/ping"))
+                            .send()
+                            .await;
+                    }
+                });
+
+                while Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    peers = query_now().await;
+                    if peers.iter().any(|p| p.ipv4 == target && p.is_p2p) {
+                        is_p2p = true;
+                        break;
+                    }
+                }
+            }
+
+            if !peers.is_empty() {
+                let mut guard = ctx.state.write().await;
+                guard.mesh_peers = peers.clone();
+            }
+            IpcResponse::P2pReady { peers, is_p2p }
+        }
         IpcRequest::StartRemoteControl { .. } | IpcRequest::SwitchStreamQuality { .. } => {
             IpcResponse::Error {
                 code: "CLIENT_MANAGED".to_string(),
@@ -610,7 +757,7 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             let device_id = derive_stable_device_id(&machine_id, &email);
 
             match api.verify_email_otp(&email, &code, Some(&device_id)).await {
-                Ok(auth) => complete_auth_session(ctx, api, auth, device_id, dev_name, hostname).await,
+                Ok(auth) => complete_auth_session(ctx, api, auth, device_id, dev_name, hostname, None).await,
                 Err(e) => IpcResponse::Error {
                     code: "OTP_VERIFY_FAILED".to_string(),
                     message: e.to_string(),
@@ -633,7 +780,7 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             let device_id = derive_stable_device_id(&machine_id, &email);
 
             match api.register(&email, &password).await {
-                Ok(auth) => complete_auth_session(ctx, api, auth, device_id, dev_name, hostname).await,
+                Ok(auth) => complete_auth_session(ctx, api, auth, device_id, dev_name, hostname, None).await,
                 Err(e) => IpcResponse::Error {
                     code: "REGISTER_FAILED".to_string(),
                     message: e.to_string(),
@@ -656,12 +803,60 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
             let device_id = derive_stable_device_id(&machine_id, &email);
 
             match api.login(&email, &password, Some(&device_id)).await {
-                Ok(auth) => complete_auth_session(ctx, api, auth, device_id, dev_name, hostname).await,
+                Ok(auth) => complete_auth_session(ctx, api, auth, device_id, dev_name, hostname, None).await,
                 Err(e) => IpcResponse::Error {
                     code: "LOGIN_FAILED".to_string(),
                     message: e.to_string(),
                 },
             }
+        }
+        IpcRequest::CompletePendingLoginWithEviction {
+            evict_device_id,
+            device_name,
+        } => {
+            let (api, pending) = {
+                let mut guard = ctx.state.write().await;
+                (guard.api.clone(), guard.pending_auth.take())
+            };
+            let Some(pending) = pending else {
+                return IpcResponse::Error {
+                    code: "NO_PENDING_LOGIN".to_string(),
+                    message: "登录会话已过期，请重新登录".to_string(),
+                };
+            };
+            if pending.created_at.elapsed() > Duration::from_secs(300) {
+                return IpcResponse::Error {
+                    code: "PENDING_LOGIN_EXPIRED".to_string(),
+                    message: "登录会话已过期，请重新登录".to_string(),
+                };
+            }
+            let dev_name = device_name
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(pending.device_name);
+            complete_auth_session(
+                ctx,
+                api,
+                pending.auth,
+                pending.device_id,
+                dev_name,
+                pending.hostname,
+                Some(evict_device_id),
+            )
+            .await
+        }
+        IpcRequest::CancelPendingLogin => {
+            let (api, pending) = {
+                let mut guard = ctx.state.write().await;
+                (guard.api.clone(), guard.pending_auth.take())
+            };
+            if let Some(p) = pending {
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    api.logout_device(&p.auth.refresh_token, None),
+                )
+                .await;
+            }
+            IpcResponse::Ok
         }
         IpcRequest::SetPasswordWithOtp { code, new_password } => {
             let (api, token) = {
@@ -795,6 +990,32 @@ async fn handle_request(ctx: &DaemonContext, req: IpcRequest) -> IpcResponse {
                 Ok(devices) => IpcResponse::Devices { devices },
                 Err(e) => IpcResponse::Error {
                     code: "LIST_DEVICES_FAILED".to_string(),
+                    message: e.to_string(),
+                },
+            }
+        }
+        IpcRequest::ReorderDevices { device_ids } => {
+            let (api, token) = {
+                let guard = ctx.state.read().await;
+                (guard.api.clone(), guard.access_token.clone())
+            };
+            let Some(mut token) = token else {
+                return IpcResponse::Error {
+                    code: "UNAUTHORIZED".to_string(),
+                    message: "Not logged in".to_string(),
+                };
+            };
+            let mut res = api.reorder_devices(&token, &device_ids).await;
+            if matches!(res, Err(ApiError::Remote { status: 401, .. })) {
+                if let Ok(fresh) = refresh_daemon_access_token(ctx).await {
+                    token = fresh;
+                    res = api.reorder_devices(&token, &device_ids).await;
+                }
+            }
+            match res {
+                Ok(devices) => IpcResponse::Devices { devices },
+                Err(e) => IpcResponse::Error {
+                    code: "REORDER_DEVICES_FAILED".to_string(),
                     message: e.to_string(),
                 },
             }

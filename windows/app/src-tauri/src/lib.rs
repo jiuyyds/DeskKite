@@ -1,3 +1,4 @@
+mod hotkeys;
 mod ocr;
 mod pipe_client;
 
@@ -5,14 +6,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use freedesk_core::api::{
-    ApiClient, AuthSessionResponse, DeviceRecord, PatchDeviceRequest, PublicNode, RegisterDeviceRequest,
-    TempPairingCreateResponse, TempPairingDestroyResponse, TempPairingJoinResponse,
-    TempPairingStatusResponse, UserInfo,
+    ApiClient, ApiError, AuthSessionResponse, DeviceRecord, PatchDeviceRequest, PublicNode,
+    RegisterDeviceRequest, TempPairingCreateResponse, TempPairingDestroyResponse,
+    TempPairingJoinResponse, TempPairingStatusResponse, UserInfo,
 };
 use freedesk_core::connection::{
     cancel_lan_control, gateway_port as default_gateway_port, poll_lan_control,
-    prepare_native_stream_with_candidates, request_lan_control as send_lan_control_request,
-    ConnectCandidates, LanRequestSubmitResult,
+    prepare_lan_stream_fast, prepare_native_stream_fast_with_candidates,
+    probe_device_speed_with_candidates, request_lan_control as send_lan_control_request,
+    ConnectCandidates, DeviceSpeedProbeResult, LanRequestSubmitResult,
 };
 use freedesk_core::lan::{compute_pairing_tag, LanConsentStatus};
 use freedesk_core::model::{DisplayReport, StreamConnectResult};
@@ -47,6 +49,27 @@ pub struct OtpSentResult {
     pub dev_code: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum LoginOutcome {
+    LoggedIn {
+        status: DaemonStatus,
+    },
+    DeviceLimitReached {
+        max_devices: u32,
+        message: String,
+        devices: Vec<DeviceRecord>,
+    },
+}
+
+struct FallbackPendingAuth {
+    auth: AuthSessionResponse,
+    device_id: String,
+    machine_id: String,
+    device_name: String,
+    hostname: String,
+}
+
 struct FallbackSession {
     access_token: String,
     refresh_token: String,
@@ -68,6 +91,8 @@ struct UiPreferences {
     tray_hidden: bool,
     #[serde(default)]
     controlled_notice_hidden: bool,
+    #[serde(default)]
+    quick_connect_hotkeys: Vec<String>,
 }
 
 fn ui_prefs_path() -> PathBuf {
@@ -98,12 +123,15 @@ fn save_ui_prefs(prefs: &UiPreferences) {
 pub struct AppState {
     api: ApiClient,
     fallback: Arc<RwLock<Option<FallbackSession>>>,
+    fallback_pending_auth: Arc<RwLock<Option<FallbackPendingAuth>>>,
     active_pairing: Arc<RwLock<Option<ActiveTempPairing>>>,
     active_clipboard: Arc<RwLock<Option<ViewerClipboard>>>,
     last_tray_state: Mutex<String>,
     tray_hidden: Mutex<bool>,
     controlled_notice_hidden: Mutex<bool>,
     notice_anchor_right: Mutex<bool>,
+    quick_connect_hotkeys: Mutex<Vec<String>>,
+    hotkeys: hotkeys::GlobalHotkeyManager,
 }
 
 impl AppState {
@@ -111,15 +139,19 @@ impl AppState {
         let base = std::env::var("FREEDESK_API_URL")
             .unwrap_or_else(|_| DEFAULT_API_BASE_URL.to_string());
         let prefs = load_ui_prefs();
+        let normalized_hotkeys = hotkeys::normalize_hotkey_slots(prefs.quick_connect_hotkeys);
         Self {
             api: ApiClient::new(base),
             fallback: Arc::new(RwLock::new(None)),
+            fallback_pending_auth: Arc::new(RwLock::new(None)),
             active_pairing: Arc::new(RwLock::new(None)),
             active_clipboard: Arc::new(RwLock::new(None)),
             last_tray_state: Mutex::new("standing".to_string()),
             tray_hidden: Mutex::new(prefs.tray_hidden),
             controlled_notice_hidden: Mutex::new(prefs.controlled_notice_hidden),
             notice_anchor_right: Mutex::new(true),
+            quick_connect_hotkeys: Mutex::new(normalized_hotkeys),
+            hotkeys: hotkeys::GlobalHotkeyManager::new(),
         }
     }
 
@@ -131,6 +163,11 @@ impl AppState {
                 .lock()
                 .map(|g| *g)
                 .unwrap_or(false),
+            quick_connect_hotkeys: self
+                .quick_connect_hotkeys
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| vec![String::new(); hotkeys::HOTKEY_SLOT_COUNT]),
         }
     }
 
@@ -179,27 +216,55 @@ impl AppState {
         machine_id: String,
         device_name: String,
         hostname: String,
-    ) -> Result<DaemonStatus, String> {
-        let registered = self
+        evict_device_id: Option<String>,
+    ) -> Result<LoginOutcome, String> {
+        let registered = match self
             .api
             .register_device(
                 &auth.access_token,
                 &RegisterDeviceRequest {
                     id: Some(device_id.clone()),
-                    machine_id: Some(machine_id),
-                    device_name,
-                    hostname,
+                    machine_id: Some(machine_id.clone()),
+                    device_name: device_name.clone(),
+                    hostname: hostname.clone(),
                     os: freedesk_core::api::PLATFORM.into(),
                     device_pubkey: None,
                     virtual_ip: None,
                     lan_ips: Vec::new(),
                     allow_remote: true,
                     prefer_virtual_display: false,
+                    evict_device_id,
                 },
             )
             .await
-            .map_err(|e| e.to_string())?;
+        {
+            Ok(dev) => dev,
+            Err(ApiError::DeviceLimitReached {
+                max_devices,
+                message,
+                devices,
+            }) => {
+                let mut pending = self.fallback_pending_auth.write().await;
+                *pending = Some(FallbackPendingAuth {
+                    auth,
+                    device_id,
+                    machine_id,
+                    device_name,
+                    hostname,
+                });
+                return Ok(LoginOutcome::DeviceLimitReached {
+                    max_devices,
+                    message,
+                    devices,
+                });
+            }
+            Err(e) => return Err(e.to_string()),
+        };
 
+        {
+            let mut pending = self.fallback_pending_auth.write().await;
+            *pending = None;
+        }
         let mut guard = self.fallback.write().await;
         *guard = Some(FallbackSession {
             access_token: auth.access_token,
@@ -211,7 +276,9 @@ impl AppState {
             prefer_virtual_display: false,
         });
         drop(guard);
-        Ok(self.fallback_status().await)
+        Ok(LoginOutcome::LoggedIn {
+            status: self.fallback_status().await,
+        })
     }
 }
 
@@ -299,7 +366,7 @@ async fn login_with_otp(
     code: String,
     device_name: Option<String>,
     state: State<'_, AppState>,
-) -> Result<DaemonStatus, String> {
+) -> Result<LoginOutcome, String> {
     match pipe_client::send_request(&IpcRequest::LoginWithOtp {
         email: email.clone(),
         code: code.clone(),
@@ -307,7 +374,18 @@ async fn login_with_otp(
     })
     .await
     {
-        Ok(IpcResponse::Status { status }) => return Ok(status),
+        Ok(IpcResponse::Status { status }) => return Ok(LoginOutcome::LoggedIn { status }),
+        Ok(IpcResponse::DeviceLimitReached {
+            max_devices,
+            message,
+            devices,
+        }) => {
+            return Ok(LoginOutcome::DeviceLimitReached {
+                max_devices,
+                message,
+                devices,
+            });
+        }
         Ok(IpcResponse::Error { message, .. }) => return Err(message),
         _ => {}
     }
@@ -324,7 +402,7 @@ async fn login_with_otp(
         .await
         .map_err(|e| e.to_string())?;
     state
-        .save_fallback_auth(auth, device_id, machine_id, dev_name, hostname)
+        .save_fallback_auth(auth, device_id, machine_id, dev_name, hostname, None)
         .await
 }
 
@@ -334,7 +412,7 @@ async fn login_with_password(
     password: String,
     device_name: Option<String>,
     state: State<'_, AppState>,
-) -> Result<DaemonStatus, String> {
+) -> Result<LoginOutcome, String> {
     match pipe_client::send_request(&IpcRequest::Login {
         email: email.clone(),
         password: password.clone(),
@@ -342,7 +420,18 @@ async fn login_with_password(
     })
     .await
     {
-        Ok(IpcResponse::Status { status }) => return Ok(status),
+        Ok(IpcResponse::Status { status }) => return Ok(LoginOutcome::LoggedIn { status }),
+        Ok(IpcResponse::DeviceLimitReached {
+            max_devices,
+            message,
+            devices,
+        }) => {
+            return Ok(LoginOutcome::DeviceLimitReached {
+                max_devices,
+                message,
+                devices,
+            });
+        }
         Ok(IpcResponse::Error { message, .. }) => return Err(message),
         _ => {}
     }
@@ -359,7 +448,7 @@ async fn login_with_password(
         .await
         .map_err(|e| e.to_string())?;
     state
-        .save_fallback_auth(auth, device_id, machine_id, dev_name, hostname)
+        .save_fallback_auth(auth, device_id, machine_id, dev_name, hostname, None)
         .await
 }
 
@@ -369,7 +458,7 @@ async fn register_with_password(
     password: String,
     device_name: Option<String>,
     state: State<'_, AppState>,
-) -> Result<DaemonStatus, String> {
+) -> Result<LoginOutcome, String> {
     match pipe_client::send_request(&IpcRequest::Register {
         email: email.clone(),
         password: password.clone(),
@@ -377,7 +466,18 @@ async fn register_with_password(
     })
     .await
     {
-        Ok(IpcResponse::Status { status }) => return Ok(status),
+        Ok(IpcResponse::Status { status }) => return Ok(LoginOutcome::LoggedIn { status }),
+        Ok(IpcResponse::DeviceLimitReached {
+            max_devices,
+            message,
+            devices,
+        }) => {
+            return Ok(LoginOutcome::DeviceLimitReached {
+                max_devices,
+                message,
+                devices,
+            });
+        }
         Ok(IpcResponse::Error { message, .. }) => return Err(message),
         _ => {}
     }
@@ -394,8 +494,65 @@ async fn register_with_password(
         .await
         .map_err(|e| e.to_string())?;
     state
-        .save_fallback_auth(auth, device_id, machine_id, dev_name, hostname)
+        .save_fallback_auth(auth, device_id, machine_id, dev_name, hostname, None)
         .await
+}
+
+#[tauri::command]
+async fn complete_login_with_eviction(
+    evict_device_id: String,
+    device_name: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<DaemonStatus, String> {
+    match pipe_client::send_request(&IpcRequest::CompletePendingLoginWithEviction {
+        evict_device_id: evict_device_id.clone(),
+        device_name: device_name.clone(),
+    })
+    .await
+    {
+        Ok(IpcResponse::Status { status }) => return Ok(status),
+        Ok(IpcResponse::Error { message, .. }) => return Err(message),
+        Ok(IpcResponse::DeviceLimitReached { message, .. }) => return Err(message),
+        _ => {}
+    }
+
+    let pending = {
+        let mut guard = state.fallback_pending_auth.write().await;
+        guard.take()
+    };
+    let Some(p) = pending else {
+        return Err("登录会话已过期，请重新登录".to_string());
+    };
+    let dev_name = device_name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(p.device_name);
+    match state
+        .save_fallback_auth(
+            p.auth,
+            p.device_id,
+            p.machine_id,
+            dev_name,
+            p.hostname,
+            Some(evict_device_id),
+        )
+        .await?
+    {
+        LoginOutcome::LoggedIn { status } => Ok(status),
+        LoginOutcome::DeviceLimitReached { message, .. } => Err(message),
+    }
+}
+
+#[tauri::command]
+async fn cancel_pending_login(state: State<'_, AppState>) -> Result<(), String> {
+    let _ = pipe_client::send_request(&IpcRequest::CancelPendingLogin).await;
+    let pending = {
+        let mut guard = state.fallback_pending_auth.write().await;
+        guard.take()
+    };
+    if let Some(p) = pending {
+        let _ = state.api.logout_device(&p.auth.refresh_token, None).await;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -531,6 +688,35 @@ async fn list_devices(state: State<'_, AppState>) -> Result<Vec<DeviceRecord>, S
     state
         .api
         .list_devices(&token)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn reorder_devices(
+    device_ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<DeviceRecord>, String> {
+    match pipe_client::send_request(&IpcRequest::ReorderDevices {
+        device_ids: device_ids.clone(),
+    })
+    .await
+    {
+        Ok(IpcResponse::Devices { devices }) => return Ok(devices),
+        Ok(IpcResponse::Error { message, .. }) => return Err(message),
+        _ => {}
+    }
+
+    let token = {
+        let guard = state.fallback.read().await;
+        guard
+            .as_ref()
+            .map(|s| s.access_token.clone())
+            .ok_or_else(|| "Not logged in".to_string())?
+    };
+    state
+        .api
+        .reorder_devices(&token, &device_ids)
         .await
         .map_err(|e| e.to_string())
 }
@@ -984,19 +1170,159 @@ async fn start_remote_control(
         ));
     }
 
-    prepare_native_stream_with_candidates(
+    let candidates = ConnectCandidates {
+        lan_ips: merged_lan_ips,
+        virtual_ip,
+        expected_device_id,
+        expected_pairing_code,
+        gateway_port,
+    };
+
+    // Prefer physical LAN immediately without running a slow bandwidth burst.
+    if let Some(plan) = prepare_lan_stream_fast(
+        &candidates,
+        &target_name,
+        &secret,
+        &quality_mode,
+        force_virtual_display,
+    )
+    .await?
+    {
+        return Ok(plan);
+    }
+
+    // Trigger EasyTier P2P warmup with a short budget so users enter control quickly
+    // at remote host's native highest resolution (live ABR adapts if network is weak).
+    let mut fresh_peers = peers;
+    if let Some(ref vip) = candidates.virtual_ip {
+        if vip != "127.0.0.1" {
+            if let Ok(IpcResponse::P2pReady { peers: updated, .. }) = pipe_client::send_request(
+                &IpcRequest::WaitP2pReady {
+                    target_ip: vip.clone(),
+                    timeout_ms: 800,
+                },
+            )
+            .await
+            {
+                if !updated.is_empty() {
+                    fresh_peers = updated;
+                }
+            }
+        }
+    }
+
+    prepare_native_stream_fast_with_candidates(
         ConnectCandidates {
-            lan_ips: merged_lan_ips,
-            virtual_ip,
-            expected_device_id,
-            expected_pairing_code,
-            gateway_port,
+            lan_ips: Vec::new(),
+            ..candidates
         },
         target_name,
         secret,
         quality_mode,
         force_virtual_display,
-        &peers,
+        &fresh_peers,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn probe_device_speed(
+    target_ip: Option<String>,
+    lan_ips: Option<Vec<String>>,
+    expected_device_id: Option<String>,
+    expected_pairing_code: Option<String>,
+    gateway_port: Option<u16>,
+    mesh_secret: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<DeviceSpeedProbeResult, String> {
+    let explicit_secret = mesh_secret.filter(|s| !s.trim().is_empty());
+    let secret = match explicit_secret {
+        Some(s) => s,
+        None => {
+            let active = state.active_pairing.read().await;
+            if let Some(ref p) = *active {
+                p.mesh_network_secret.clone()
+            } else {
+                drop(active);
+                if let Ok(IpcResponse::MeshSecret { secret: Some(s) }) =
+                    pipe_client::send_request(&IpcRequest::GetActiveMeshSecret).await
+                {
+                    s
+                } else {
+                    let fb = state.fallback.read().await;
+                    if let Some(ref s) = *fb {
+                        let (_, mesh) = state
+                            .api
+                            .me(&s.access_token)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        mesh.network_secret
+                    } else {
+                        String::new()
+                    }
+                }
+            }
+        }
+    };
+
+    if secret.trim().is_empty() {
+        return Err("未找到安全组网密钥，请先登录".to_string());
+    }
+
+    let mut merged_lan_ips = lan_ips.unwrap_or_default();
+    let mut virtual_ip = target_ip.filter(|s| !s.trim().is_empty());
+    let peers = match pipe_client::send_request(&IpcRequest::GetStatus).await {
+        Ok(IpcResponse::Status { status }) => {
+            if let (Some(ref vip), Some(ref self_vip)) = (&virtual_ip, &status.virtual_ip) {
+                if vip.trim() == self_vip.trim() {
+                    virtual_ip = None;
+                }
+            }
+            merged_lan_ips.retain(|ip| !status.lan_ips.iter().any(|local| local.trim() == ip.trim()));
+            status.mesh_peers
+        }
+        _ => Vec::new(),
+    };
+
+    let candidates = ConnectCandidates {
+        lan_ips: merged_lan_ips,
+        virtual_ip,
+        expected_device_id,
+        expected_pairing_code,
+        gateway_port,
+    };
+
+    // If LAN succeeds, probe_device_speed_with_candidates measures LAN speed immediately.
+    // Otherwise wait briefly for EasyTier P2P hole-punching before measuring WAN throughput.
+    if let Ok(Some(_)) = prepare_lan_stream_fast(&candidates, "Probe", &secret, "auto", false).await {
+        return probe_device_speed_with_candidates(candidates, secret, &peers).await;
+    }
+
+    let mut fresh_peers = peers;
+    if let Some(ref vip) = candidates.virtual_ip {
+        if vip != "127.0.0.1" {
+            if let Ok(IpcResponse::P2pReady { peers: updated, .. }) = pipe_client::send_request(
+                &IpcRequest::WaitP2pReady {
+                    target_ip: vip.clone(),
+                    timeout_ms: 3_000,
+                },
+            )
+            .await
+            {
+                if !updated.is_empty() {
+                    fresh_peers = updated;
+                }
+            }
+        }
+    }
+
+    probe_device_speed_with_candidates(
+        ConnectCandidates {
+            lan_ips: Vec::new(),
+            ..candidates
+        },
+        secret,
+        &fresh_peers,
     )
     .await
 }
@@ -1928,6 +2254,43 @@ fn set_tray_hidden(
     Ok(hidden)
 }
 
+#[tauri::command]
+fn get_quick_connect_hotkeys(state: State<'_, AppState>) -> Vec<String> {
+    state
+        .quick_connect_hotkeys
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| vec![String::new(); hotkeys::HOTKEY_SLOT_COUNT])
+}
+
+#[tauri::command]
+fn set_quick_connect_hotkeys(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    hotkeys_list: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let prev = state
+        .quick_connect_hotkeys
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| vec![String::new(); hotkeys::HOTKEY_SLOT_COUNT]);
+
+    match state.hotkeys.update_slots(hotkeys_list) {
+        Ok(normalized) => {
+            if let Ok(mut guard) = state.quick_connect_hotkeys.lock() {
+                *guard = normalized.clone();
+            }
+            save_ui_prefs(&state.current_ui_prefs());
+            let _ = app.emit("quick-connect-hotkeys-changed", &normalized);
+            Ok(normalized)
+        }
+        Err(err) => {
+            let _ = state.hotkeys.update_slots(prev);
+            Err(err)
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
@@ -2019,6 +2382,19 @@ pub fn run() {
                     let _ = w.hide();
                 }
             }
+
+            {
+                let initial_hotkeys = app
+                    .state::<AppState>()
+                    .quick_connect_hotkeys
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_else(|_| vec![String::new(); hotkeys::HOTKEY_SLOT_COUNT]);
+                let hk_handle = app.handle().clone();
+                app.state::<AppState>().hotkeys.init(initial_hotkeys, move |slot| {
+                    let _ = hk_handle.emit_to("main", "quick-connect-slot", slot);
+                });
+            }
             Ok(())
         })
         .on_menu_event(|app, event| {
@@ -2048,11 +2424,14 @@ pub fn run() {
             login_with_otp,
             login_with_password,
             register_with_password,
+            complete_login_with_eviction,
+            cancel_pending_login,
             set_password_with_otp,
             change_password,
             reset_password_with_otp,
             logout,
             list_devices,
+            reorder_devices,
             rename_device,
             delete_device,
             set_allow_remote,
@@ -2069,6 +2448,7 @@ pub fn run() {
             get_update_status,
             check_update_now,
             start_remote_control,
+            probe_device_speed,
             open_remote_viewer,
             set_clipboard_sync_enabled,
             accept_clipboard_offer,
@@ -2096,6 +2476,8 @@ pub fn run() {
             set_tray_state,
             get_tray_hidden,
             set_tray_hidden,
+            get_quick_connect_hotkeys,
+            set_quick_connect_hotkeys,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SteedDesk application");

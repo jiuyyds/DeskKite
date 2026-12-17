@@ -8,6 +8,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_p2p_wait_ms() -> u64 {
+    3_000
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonStatus {
     pub logged_in: bool,
@@ -82,6 +86,11 @@ pub enum IpcRequest {
         password: String,
         device_name: Option<String>,
     },
+    CompletePendingLoginWithEviction {
+        evict_device_id: String,
+        device_name: Option<String>,
+    },
+    CancelPendingLogin,
     SetPasswordWithOtp {
         code: String,
         new_password: String,
@@ -97,6 +106,9 @@ pub enum IpcRequest {
     },
     Logout,
     ListDevices,
+    ReorderDevices {
+        device_ids: Vec<String>,
+    },
     RenameDevice {
         device_id: String,
         device_name: String,
@@ -134,6 +146,11 @@ pub enum IpcRequest {
         pairing_code: Option<String>,
     },
     StopMesh,
+    WaitP2pReady {
+        target_ip: String,
+        #[serde(default = "default_p2p_wait_ms")]
+        timeout_ms: u64,
+    },
     StartRemoteControl {
         target_ip: String,
         target_name: String,
@@ -165,11 +182,20 @@ pub enum IpcResponse {
     Status {
         status: DaemonStatus,
     },
+    DeviceLimitReached {
+        max_devices: u32,
+        message: String,
+        devices: Vec<DeviceRecord>,
+    },
     RuntimeStatus {
         runtime: RuntimeStatus,
     },
     MeshSecret {
         secret: Option<String>,
+    },
+    P2pReady {
+        peers: Vec<MeshPeerStatus>,
+        is_p2p: bool,
     },
     StreamConnected {
         result: StreamConnectResult,

@@ -55,6 +55,16 @@ pub struct ProbeMetrics {
     pub throughput_mbps: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceSpeedProbeResult {
+    pub target_ip: String,
+    pub route: RouteKind,
+    pub is_p2p: bool,
+    pub rtt_ms: f64,
+    pub throughput_mbps: f64,
+    pub recommended_tier: QualityTier,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ConnectCandidates {
     pub lan_ips: Vec<String>,
@@ -348,18 +358,23 @@ pub async fn prepare_native_stream_with_candidates(
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| "局域网直连探测不可达，且未获取到目标虚拟局域网地址".to_string())?;
 
-    let probe = probe_remote_bandwidth(&target_ip, port).await?;
-    let caps = fetch_host_capabilities(&target_ip, port, &mesh_secret)
-        .await
-        .map_err(|e| format!("无法获取对方主机状态：{e}"))?;
-
-    caps.check_available()?;
-
     let is_p2p = peers
         .iter()
         .find(|p| p.ipv4 == target_ip)
         .map(|p| p.is_p2p)
         .unwrap_or_else(|| target_ip == "127.0.0.1");
+
+    let probe_bytes = if is_p2p {
+        2 * 1024 * 1024
+    } else {
+        512 * 1024
+    };
+    let probe = probe_remote_bandwidth_with_size(&target_ip, port, probe_bytes).await?;
+    let caps = fetch_host_capabilities(&target_ip, port, &mesh_secret)
+        .await
+        .map_err(|e| format!("无法获取对方主机状态：{e}"))?;
+
+    caps.check_available()?;
 
     let sample = NetworkSample {
         is_p2p,
@@ -395,6 +410,248 @@ pub async fn prepare_native_stream_with_candidates(
     })
 }
 
+pub fn select_fast_connect_tier(mode: &str, route: RouteKind) -> QualityTier {
+    match mode {
+        "lan" => LAN_ULTRA_TIER.to_tier(),
+        "ultra" | "high" | "balanced" | "smooth" => {
+            let id = match mode {
+                "ultra" => QualityTierId::Ultra,
+                "high" => QualityTierId::High,
+                "balanced" => QualityTierId::Balanced,
+                _ => QualityTierId::Smooth,
+            };
+            QUALITY_TIERS
+                .iter()
+                .find(|tier| tier.id == id)
+                .expect("all manual tiers are defined")
+                .to_tier()
+        }
+        _ => match route {
+            // Fast-connect always starts at remote host's native highest resolution @ 60fps.
+            // If network is congested in auto mode, live ABR automatically steps down bitrate/resolution.
+            RouteKind::Lan => LAN_ULTRA_TIER.to_tier(),
+            RouteKind::P2p => QUALITY_TIERS[0].to_tier(), // Ultra: native @ 60fps, 16 Mbps
+            RouteKind::Relay => QUALITY_TIERS[1].to_tier(), // High: native @ 60fps, 6 Mbps
+        },
+    }
+}
+
+/// Fast-path physical LAN connection without running a multi-megabyte bandwidth burst.
+pub async fn prepare_lan_stream_fast(
+    candidates: &ConnectCandidates,
+    target_name: &str,
+    mesh_secret: &str,
+    quality_mode: &str,
+    force_virtual_display: bool,
+) -> Result<Option<StreamConnectResult>, String> {
+    let port = candidates.gateway_port.unwrap_or_else(gateway_port);
+    let lan_list = filter_lan_candidates(&candidates.lan_ips);
+    let expected_pairing_tag = candidates
+        .expected_pairing_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(compute_pairing_tag);
+
+    if !lan_list.is_empty() {
+        let mut futs: Vec<
+            std::pin::Pin<Box<dyn std::future::Future<Output = LanProbeOutcome> + Send>>,
+        > = lan_list
+            .into_iter()
+            .map(|ip| {
+                let secret = mesh_secret.to_owned();
+                let exp_dev = candidates.expected_device_id.clone();
+                let exp_tag = expected_pairing_tag.clone();
+                Box::pin(probe_single_lan_candidate(
+                    ip, port, secret, exp_dev, exp_tag,
+                ))
+                    as std::pin::Pin<Box<dyn std::future::Future<Output = LanProbeOutcome> + Send>>
+            })
+            .collect();
+
+        let outcomes = join_all_futures(&mut futs).await;
+
+        let mut best: Option<(String, f64, HostCapabilities)> = None;
+        let mut host_rejected: Option<String> = None;
+
+        for outcome in outcomes {
+            match outcome {
+                LanProbeOutcome::Verified { ip, rtt_ms, caps } => {
+                    let replace = best
+                        .as_ref()
+                        .map(|(_, best_rtt, _)| rtt_ms < *best_rtt)
+                        .unwrap_or(true);
+                    if replace {
+                        best = Some((ip, rtt_ms, caps));
+                    }
+                }
+                LanProbeOutcome::RejectedHost(reason) => {
+                    if host_rejected.is_none() {
+                        host_rejected = Some(reason);
+                    }
+                }
+                LanProbeOutcome::Unreachable => {}
+            }
+        }
+
+        if let Some((chosen_ip, ping_rtt, caps)) = best {
+            let tier = select_fast_connect_tier(quality_mode, RouteKind::Lan);
+            let used_virtual_display = force_virtual_display || caps.used_virtual_display;
+            return Ok(Some(StreamConnectResult {
+                target_ip: chosen_ip,
+                stream_port: caps.stream_port,
+                mesh_secret: mesh_secret.to_owned(),
+                target_name: target_name.to_owned(),
+                app_name: if used_virtual_display {
+                    "Desktop-Virtual".to_string()
+                } else {
+                    caps.recommended_app
+                },
+                tier,
+                measured_mbps: 0.0,
+                measured_rtt_ms: ping_rtt,
+                is_p2p: true,
+                route: RouteKind::Lan,
+                used_virtual_display,
+            }));
+        }
+
+        if let Some(reason) = host_rejected {
+            return Err(reason);
+        }
+    }
+
+    Ok(None)
+}
+
+/// Fast-path stream preparation: skips pre-connect bandwidth bursts and starts immediately
+/// at the remote host's native highest resolution @ 60fps (letting live ABR adapt if weak).
+pub async fn prepare_native_stream_fast_with_candidates(
+    candidates: ConnectCandidates,
+    target_name: String,
+    mesh_secret: String,
+    quality_mode: String,
+    force_virtual_display: bool,
+    peers: &[MeshPeerStatus],
+) -> Result<StreamConnectResult, String> {
+    if let Some(plan) = prepare_lan_stream_fast(
+        &candidates,
+        &target_name,
+        &mesh_secret,
+        &quality_mode,
+        force_virtual_display,
+    )
+    .await?
+    {
+        return Ok(plan);
+    }
+
+    let port = candidates.gateway_port.unwrap_or_else(gateway_port);
+    let target_ip = candidates
+        .virtual_ip
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "局域网直连探测不可达，且未获取到目标虚拟局域网地址".to_string())?;
+
+    let t0 = Instant::now();
+    let caps = fetch_host_capabilities(&target_ip, port, &mesh_secret)
+        .await
+        .map_err(|e| format!("无法获取对方主机状态：{e}"))?;
+    let rtt_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+
+    caps.check_available()?;
+
+    let peer_status = peers.iter().find(|p| p.ipv4 == target_ip);
+    let is_p2p = peer_status
+        .map(|p| p.is_p2p)
+        .unwrap_or_else(|| target_ip == "127.0.0.1");
+    let measured_rtt_ms = peer_status.and_then(|p| p.latency_ms).unwrap_or(rtt_ms);
+
+    let route = if is_p2p {
+        RouteKind::P2p
+    } else {
+        RouteKind::Relay
+    };
+    let tier = select_fast_connect_tier(&quality_mode, route);
+    let used_virtual_display = force_virtual_display || caps.used_virtual_display;
+
+    Ok(StreamConnectResult {
+        target_ip,
+        stream_port: caps.stream_port,
+        mesh_secret,
+        target_name,
+        app_name: if used_virtual_display {
+            "Desktop-Virtual".to_string()
+        } else {
+            caps.recommended_app
+        },
+        tier,
+        measured_mbps: 0.0,
+        measured_rtt_ms,
+        is_p2p,
+        route,
+        used_virtual_display,
+    })
+}
+
+/// On-demand manual speed test triggered by the user from the device card.
+pub async fn probe_device_speed_with_candidates(
+    candidates: ConnectCandidates,
+    mesh_secret: String,
+    peers: &[MeshPeerStatus],
+) -> Result<DeviceSpeedProbeResult, String> {
+    let port = candidates.gateway_port.unwrap_or_else(gateway_port);
+    if let Some(plan) = prepare_lan_stream(&candidates, "Probe", &mesh_secret, "auto", false).await?
+    {
+        return Ok(DeviceSpeedProbeResult {
+            target_ip: plan.target_ip,
+            route: RouteKind::Lan,
+            is_p2p: true,
+            rtt_ms: plan.measured_rtt_ms,
+            throughput_mbps: plan.measured_mbps,
+            recommended_tier: plan.tier,
+        });
+    }
+
+    let target_ip = candidates
+        .virtual_ip
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "局域网直连不可达，且未获取到目标虚拟局域网地址".to_string())?;
+
+    let is_p2p = peers
+        .iter()
+        .find(|p| p.ipv4 == target_ip)
+        .map(|p| p.is_p2p)
+        .unwrap_or_else(|| target_ip == "127.0.0.1");
+
+    let probe_bytes = if is_p2p {
+        2 * 1024 * 1024
+    } else {
+        512 * 1024
+    };
+    let probe = probe_remote_bandwidth_with_size(&target_ip, port, probe_bytes).await?;
+    let route = if is_p2p {
+        RouteKind::P2p
+    } else {
+        RouteKind::Relay
+    };
+    let sample = NetworkSample {
+        is_p2p,
+        throughput_mbps: probe.throughput_mbps,
+        rtt_ms: probe.rtt_ms,
+        packet_loss_pct: 0.0,
+    };
+    let recommended_tier = select_tier_for_route("auto", sample, route);
+
+    Ok(DeviceSpeedProbeResult {
+        target_ip,
+        route,
+        is_p2p,
+        rtt_ms: probe.rtt_ms,
+        throughput_mbps: probe.throughput_mbps,
+        recommended_tier,
+    })
+}
+
 pub fn select_tier(mode: &str, sample: NetworkSample) -> QualityTier {
     select_tier_for_route(mode, sample, RouteKind::P2p)
 }
@@ -426,7 +683,7 @@ pub fn select_tier_for_route(mode: &str, sample: NetworkSample, route: RouteKind
 }
 
 pub async fn probe_remote_bandwidth(target_ip: &str, port: u16) -> Result<ProbeMetrics, String> {
-    probe_remote_bandwidth_with_size(target_ip, port, 1024 * 1024).await
+    probe_remote_bandwidth_with_size(target_ip, port, 2 * 1024 * 1024).await
 }
 
 pub async fn probe_remote_bandwidth_with_size(
@@ -468,7 +725,7 @@ async fn probe_latency(target_ip: &str, port: u16) -> Result<(reqwest::Client, f
         .build()
         .map_err(|e| e.to_string())?;
 
-    let mut total_rtt = 0.0;
+    let mut rtts = Vec::with_capacity(3);
     for _ in 0..3 {
         let t0 = Instant::now();
         let res = client
@@ -479,10 +736,73 @@ async fn probe_latency(target_ip: &str, port: u16) -> Result<(reqwest::Client, f
         if !res.status().is_success() {
             return Err(format!("探测心跳失败: HTTP {}", res.status()));
         }
-        total_rtt += t0.elapsed().as_secs_f64() * 1000.0;
+        // Drain body so reqwest can reuse the keep-alive connection.
+        let _ = res.bytes().await;
+        rtts.push(t0.elapsed().as_secs_f64() * 1000.0);
     }
-    let rtt_ms = (total_rtt / 3.0 * 100.0).round() / 100.0;
+    rtts.sort_by(|a, b| a.total_cmp(b));
+    let median = rtts[rtts.len() / 2];
+    let rtt_ms = (median * 100.0).round() / 100.0;
     Ok((client, rtt_ms))
+}
+
+async fn probe_download_throughput(
+    client: &reqwest::Client,
+    target_ip: &str,
+    port: u16,
+    bytes: usize,
+) -> Option<f64> {
+    let mut res = client
+        .get(format!(
+            "http://{target_ip}:{port}/probe/download?bytes={bytes}"
+        ))
+        .send()
+        .await
+        .ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+
+    let body_t0 = Instant::now();
+    let mut total_received = 0usize;
+    let warmup_target = if bytes >= 512 * 1024 {
+        128 * 1024
+    } else {
+        0
+    };
+    let mut steady_t0: Option<Instant> = None;
+    let mut steady_bytes = 0usize;
+
+    while let Ok(Some(chunk)) = res.chunk().await {
+        let n = chunk.len();
+        total_received += n;
+        if let Some(_) = steady_t0 {
+            steady_bytes += n;
+        } else if warmup_target > 0 && total_received >= warmup_target {
+            steady_t0 = Some(Instant::now());
+        }
+    }
+
+    if total_received < bytes / 2 {
+        return None;
+    }
+
+    let total_elapsed = body_t0.elapsed().as_secs_f64().max(0.001);
+    let total_mbps = (total_received as f64 * 8.0 / total_elapsed / 1_000_000.0 * 100.0).round() / 100.0;
+
+    let steady_mbps = steady_t0.and_then(|t0| {
+        let dt = t0.elapsed().as_secs_f64();
+        if dt >= 0.02 && steady_bytes >= 256 * 1024 {
+            Some((steady_bytes as f64 * 8.0 / dt / 1_000_000.0 * 100.0).round() / 100.0)
+        } else {
+            None
+        }
+    });
+
+    Some(match steady_mbps {
+        Some(s) => s.max(total_mbps).min((total_mbps * 3.0).max(500.0)),
+        None => total_mbps,
+    })
 }
 
 async fn probe_throughput(
@@ -492,6 +812,15 @@ async fn probe_throughput(
     burst_bytes: usize,
 ) -> Result<f64, String> {
     let bytes = burst_bytes.clamp(256 * 1024, 3 * 1024 * 1024);
+
+    // Prefer host -> controller download probe because video streams flow from host to viewer.
+    // Falls back to legacy POST /probe/burst when talking to older hosts.
+    if let Some(dl_mbps) = probe_download_throughput(client, target_ip, port, bytes).await {
+        if dl_mbps > 0.0 {
+            return Ok(dl_mbps);
+        }
+    }
+
     let payload = vec![b'a'; bytes];
     let t0 = Instant::now();
     let res = client

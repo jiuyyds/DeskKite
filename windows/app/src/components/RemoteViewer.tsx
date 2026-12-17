@@ -1203,6 +1203,7 @@ export function RemoteViewer() {
         `&controller=${encodeURIComponent(controllerName)}&controller_os=windows` +
         `&width=${initWidth}&height=${initHeight}&fps=${initFps}&bitrate=${initBitrate}` +
         `&codecs=${encodeURIComponent(codecs)}&abr=${initMode === "auto" ? 1 : 0}` +
+        `&res_locked=${initMode === "auto" ? 0 : 1}` +
         `&view_only=${viewOnly ? 1 : 0}`;
 
       const ws = new WebSocket(wsUrl);

@@ -269,6 +269,7 @@ async fn run_daemon_loop(
         mesh_peers: Vec::new(),
         active_mesh_secret: None,
         easytier_error: None,
+        pending_auth: None,
     }));
 
     let (kick_tx, mut kick_rx) = mpsc::unbounded_channel::<String>();

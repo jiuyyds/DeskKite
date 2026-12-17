@@ -302,6 +302,40 @@ async fn handle_connection(
         return write_http_json(&mut stream, 200, "OK", &serde_json::json!({ "ok": true })).await;
     }
 
+    if method == "GET" && (path == "/probe/download" || path.starts_with("/probe/download?")) {
+        let requested_bytes = path
+            .split_once('?')
+            .and_then(|(_, q)| {
+                q.split('&').find_map(|pair| {
+                    let (k, v) = pair.split_once('=')?;
+                    (k == "bytes").then(|| v.parse::<usize>().ok()).flatten()
+                })
+            })
+            .unwrap_or(2 * 1024 * 1024)
+            .clamp(256 * 1024, MAX_BURST_BYTES);
+
+        let _ = stream.set_nodelay(true);
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {requested_bytes}\r\nConnection: close\r\n\r\n"
+        );
+        stream
+            .write_all(head.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        const CHUNK: [u8; 65536] = [0x5Au8; 65536];
+        let mut remaining = requested_bytes;
+        while remaining > 0 {
+            let to_send = remaining.min(CHUNK.len());
+            stream
+                .write_all(&CHUNK[..to_send])
+                .await
+                .map_err(|e| e.to_string())?;
+            remaining -= to_send;
+        }
+        let _ = stream.flush().await;
+        return Ok(());
+    }
+
     if method == "POST" && path == "/probe/burst" {
         let elapsed_ms = body_started.elapsed().as_secs_f64() * 1000.0;
         let elapsed_sec = (elapsed_ms / 1000.0).max(0.001);

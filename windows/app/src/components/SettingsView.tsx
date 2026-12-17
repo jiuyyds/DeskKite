@@ -1,28 +1,96 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { KeyRound, LogOut, Radio, RefreshCw } from "lucide-react";
+import { KeyRound, Keyboard, LogOut, X } from "lucide-react";
 import { SUPPORTED_LOCALES, useI18n, type LocaleCode } from "../i18n";
 import { api } from "../tauriApi";
-import type { DaemonStatus, UpdateStatus } from "../types";
+import type { DaemonStatus, DeviceRecord } from "../types";
 
 interface SettingsViewProps {
   status: DaemonStatus;
+  devices: DeviceRecord[];
   apiBaseUrl: string;
   onStatusChange: (next: DaemonStatus) => void;
   onLogout: () => Promise<void>;
 }
 
+function formatHotkeyFromEvent(e: React.KeyboardEvent): string | null {
+  const code = e.code;
+  if (
+    code === "ControlLeft" ||
+    code === "ControlRight" ||
+    code === "AltLeft" ||
+    code === "AltRight" ||
+    code === "ShiftLeft" ||
+    code === "ShiftRight" ||
+    code === "MetaLeft" ||
+    code === "MetaRight"
+  ) {
+    return null;
+  }
+
+  let mainKey: string | null = null;
+  if (/^Digit[0-9]$/.test(code)) {
+    mainKey = code.slice(5);
+  } else if (/^Key[A-Z]$/.test(code)) {
+    mainKey = code.slice(3);
+  } else if (/^F([1-9]|1[0-2])$/.test(code)) {
+    mainKey = code;
+  } else if (/^Numpad[0-9]$/.test(code)) {
+    mainKey = code;
+  } else {
+    const map: Record<string, string> = {
+      Space: "Space",
+      Tab: "Tab",
+      Enter: "Enter",
+      Insert: "Insert",
+      Delete: "Delete",
+      Home: "Home",
+      End: "End",
+      PageUp: "PageUp",
+      PageDown: "PageDown",
+      ArrowUp: "Up",
+      ArrowDown: "Down",
+      ArrowLeft: "Left",
+      ArrowRight: "Right",
+      Minus: "-",
+      Equal: "=",
+      BracketLeft: "[",
+      BracketRight: "]",
+      Backslash: "\\",
+      Semicolon: ";",
+      Quote: "'",
+      Comma: ",",
+      Period: ".",
+      Slash: "/",
+      Backquote: "`",
+    };
+    mainKey = map[code] ?? null;
+  }
+
+  if (!mainKey) return null;
+  const parts: string[] = [];
+  if (e.ctrlKey) parts.push("Ctrl");
+  if (e.altKey) parts.push("Alt");
+  if (e.shiftKey) parts.push("Shift");
+  if (e.metaKey) parts.push("Win");
+  parts.push(mainKey);
+  return parts.join("+");
+}
+
 export function SettingsView({
   status,
+  devices,
   apiBaseUrl,
   onStatusChange,
   onLogout,
 }: SettingsViewProps) {
   const { locale, setLocale, t } = useI18n();
-  const [updateInfo, setUpdateInfo] = useState<UpdateStatus | null>(null);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [trayHidden, setTrayHidden] = useState(false);
   const [noticeHidden, setNoticeHidden] = useState(false);
+  const [hotkeys, setHotkeys] = useState<string[]>(["", "", "", "", "", ""]);
+  const [recordingSlot, setRecordingSlot] = useState<number | null>(null);
+  const [hotkeyError, setHotkeyError] = useState<string | null>(null);
+  const [hotkeySaved, setHotkeySaved] = useState(false);
   const [pwdOpen, setPwdOpen] = useState(false);
   const [pwdForgotMode, setPwdForgotMode] = useState(false);
   const [oldPwd, setOldPwd] = useState("");
@@ -138,6 +206,18 @@ export function SettingsView({
         if (active) setNoticeHidden(hidden);
       })
       .catch(() => {});
+    api
+      .getQuickConnectHotkeys()
+      .then((list) => {
+        if (active) {
+          const padded = ["", "", "", "", "", ""];
+          list.slice(0, 6).forEach((v, i) => {
+            padded[i] = v ?? "";
+          });
+          setHotkeys(padded);
+        }
+      })
+      .catch(() => {});
 
     let unlistenTray: (() => void) | null = null;
     let unlistenNotice: (() => void) | null = null;
@@ -171,72 +251,6 @@ export function SettingsView({
     };
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    const load = () => {
-      api
-        .getUpdateStatus()
-        .then((u) => {
-          if (active) setUpdateInfo(u);
-        })
-        .catch(() => {});
-    };
-    load();
-    const timer = window.setInterval(load, 5000);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-  }, []);
-
-  async function handleCheckUpdate() {
-    setCheckingUpdate(true);
-    try {
-      const next = await api.checkUpdateNow();
-      setUpdateInfo(next);
-    } catch (e) {
-      setUpdateInfo((prev) =>
-        prev
-          ? { ...prev, state: "error", last_error: String(e) }
-          : {
-              current_version: "0.2.1",
-              current_build: 0,
-              auto_update_enabled: false,
-              push_connected: false,
-              state: "error",
-              latest_version: null,
-              latest_build: null,
-              latest_notes: null,
-              last_checked_at: null,
-              last_error: String(e),
-            },
-      );
-    } finally {
-      setCheckingUpdate(false);
-    }
-  }
-
-  function renderUpdateStateText(info: UpdateStatus | null): string {
-    if (!info) return t("updateStateUpToDate");
-    const ver = info.latest_version ?? info.current_version;
-    switch (info.state) {
-      case "downloading":
-        return t("updateStateDownloading", { ver });
-      case "waiting_idle":
-        return t("updateStateWaitingIdle", { ver });
-      case "applying":
-        return t("updateStateApplying", { ver });
-      case "error":
-        return t("updateStateError", { err: info.last_error ?? "unknown" });
-      case "checking":
-        return t("updateCheckingBtn");
-      case "available_manual":
-        return `v${ver} (Build ${info.latest_build ?? 0})`;
-      default:
-        return t("updateStateUpToDate");
-    }
-  }
-
   async function toggleKeepAwake(enabled: boolean) {
     onStatusChange({ ...status, keep_awake: enabled });
     await api.setKeepAwake(enabled);
@@ -265,6 +279,46 @@ export function SettingsView({
   async function toggleVirtualDisplay(prefer: boolean) {
     onStatusChange({ ...status, prefer_virtual_display: prefer });
     await api.setPreferVirtualDisplay(prefer);
+  }
+
+  async function saveHotkeySlots(nextSlots: string[]) {
+    setHotkeyError(null);
+    setHotkeySaved(false);
+    try {
+      const saved = await api.setQuickConnectHotkeys(nextSlots);
+      const padded = ["", "", "", "", "", ""];
+      saved.slice(0, 6).forEach((v, i) => {
+        padded[i] = v ?? "";
+      });
+      setHotkeys(padded);
+      setHotkeySaved(true);
+      window.setTimeout(() => setHotkeySaved(false), 1800);
+    } catch (err) {
+      setHotkeyError(String(err));
+    }
+  }
+
+  function handleHotkeyKeyDown(slotIdx: number, e: React.KeyboardEvent<HTMLButtonElement>) {
+    if (recordingSlot !== slotIdx) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      setRecordingSlot(null);
+      return;
+    }
+    if ((e.key === "Backspace" || e.key === "Delete") && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+      const next = [...hotkeys];
+      next[slotIdx] = "";
+      setRecordingSlot(null);
+      void saveHotkeySlots(next);
+      return;
+    }
+    const formatted = formatHotkeyFromEvent(e);
+    if (!formatted) return;
+    const next = [...hotkeys];
+    next[slotIdx] = formatted;
+    setRecordingSlot(null);
+    void saveHotkeySlots(next);
   }
 
   async function toggleLanDiscoverable(enabled: boolean) {
@@ -341,6 +395,82 @@ export function SettingsView({
       </section>
 
       <section className="settings-group">
+        <div className="hotkey-section-head">
+          <div>
+            <h3>
+              <Keyboard size={14} style={{ verticalAlign: "-2px", marginRight: 6 }} />
+              {t("sectionQuickHotkeys")}
+            </h3>
+            <p className="muted small" style={{ marginTop: 4 }}>
+              {t("quickHotkeysDesc")}
+            </p>
+          </div>
+          {hotkeySaved && <span className="badge ok">{t("hotkeySavedBadge")}</span>}
+        </div>
+        {hotkeyError && <div className="alert error">{hotkeyError}</div>}
+        <div className="hotkey-grid">
+          {[0, 1, 2, 3, 4, 5].map((slotIdx) => {
+            const dev = devices[slotIdx];
+            const isSelf = Boolean(dev && status.device_id && dev.id === status.device_id);
+            const isRecording = recordingSlot === slotIdx;
+            const value = hotkeys[slotIdx] ?? "";
+            return (
+              <div key={slotIdx} className="hotkey-row">
+                <div className="hotkey-slot-info">
+                  <span className="slot-badge">#{slotIdx + 1}</span>
+                  <div>
+                    <strong>{t("quickHotkeyComputer", { n: slotIdx + 1 })}</strong>
+                    <p className="muted small">
+                      {dev
+                        ? isSelf
+                          ? `${dev.device_name} (${t("selfTag")})`
+                          : dev.device_name
+                        : t("quickHotkeyEmptySlot")}
+                    </p>
+                  </div>
+                </div>
+                <div className="hotkey-controls">
+                  <button
+                    type="button"
+                    className={`hotkey-capture-btn ${isRecording ? "recording" : ""} ${
+                      value ? "bound" : ""
+                    }`}
+                    onClick={() => {
+                      setHotkeyError(null);
+                      setRecordingSlot(isRecording ? null : slotIdx);
+                    }}
+                    onBlur={() => {
+                      if (recordingSlot === slotIdx) setRecordingSlot(null);
+                    }}
+                    onKeyDown={(e) => handleHotkeyKeyDown(slotIdx, e)}
+                  >
+                    {isRecording
+                      ? t("quickHotkeyRecording")
+                      : value || t("quickHotkeyUnbound")}
+                  </button>
+                  {value && (
+                    <button
+                      type="button"
+                      className="btn-icon"
+                      title={t("quickHotkeyClear")}
+                      onClick={() => {
+                        const next = [...hotkeys];
+                        next[slotIdx] = "";
+                        setRecordingSlot(null);
+                        void saveHotkeySlots(next);
+                      }}
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="settings-group">
         <h3>{t("sectionDisplay")}</h3>
         <div className="setting-item">
           <div>
@@ -386,39 +516,6 @@ export function SettingsView({
             checked={status.lan_discoverable ?? true}
             onChange={(e) => void toggleLanDiscoverable(e.target.checked)}
           />
-        </div>
-      </section>
-
-      <section className="settings-group">
-        <h3>{t("updateSectionTitle")}</h3>
-        <div className="setting-item">
-          <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <strong>
-                {t("updateVersionLine", {
-                  ver: updateInfo?.current_version ?? "0.2.1",
-                  build: updateInfo?.current_build ?? 0,
-                })}
-              </strong>
-              <span className={updateInfo?.push_connected ? "badge ok" : "pill-static"}>
-                <Radio size={12} style={{ verticalAlign: "-1px", marginRight: 4 }} />
-                {updateInfo?.push_connected ? t("updatePushOnline") : t("updatePushOffline")}
-              </span>
-            </div>
-            <p className="muted small" style={{ marginTop: 4 }}>
-              {renderUpdateStateText(updateInfo)}
-              {updateInfo?.latest_notes ? ` · ${updateInfo.latest_notes}` : ""}
-            </p>
-          </div>
-          <button
-            type="button"
-            className="btn-secondary"
-            disabled={checkingUpdate}
-            onClick={() => void handleCheckUpdate()}
-          >
-            <RefreshCw size={14} className={checkingUpdate ? "spin" : ""} />
-            {checkingUpdate ? t("updateCheckingBtn") : t("updateCheckBtn")}
-          </button>
         </div>
       </section>
 

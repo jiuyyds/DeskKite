@@ -216,7 +216,8 @@ async fn dispatch(req: Request) -> Result<Value, ApiError> {
                         lan_ips: discovery::local_ips(),
                         allow_remote: allow,
                         prefer_virtual_display: false,
-                        device_pubkey: None
+                        device_pubkey: None,
+                        evict_device_id: None,
                     }
                 )
                 .await?

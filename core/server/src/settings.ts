@@ -9,6 +9,7 @@ export interface RuntimeConfig {
   pairingTtlSeconds: number;
   deviceOnlineThresholdSeconds: number;
   maxLanIpsPerDevice: number;
+  maxDevicesPerUser: number;
   allowRegistration: boolean;
   allowTempPairing: boolean;
   maintenanceMode: boolean;
@@ -28,6 +29,7 @@ export const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = {
   pairingTtlSeconds: 900,
   deviceOnlineThresholdSeconds: 300,
   maxLanIpsPerDevice: 8,
+  maxDevicesPerUser: 6,
   allowRegistration: true,
   allowTempPairing: true,
   maintenanceMode: false,
@@ -95,6 +97,7 @@ export async function loadRuntimeConfig(env: Env): Promise<RuntimeConfig> {
         3600,
       ),
       maxLanIpsPerDevice: parseNum(map.get("max_lan_ips_per_device"), base.maxLanIpsPerDevice, 1, 32),
+      maxDevicesPerUser: parseNum(map.get("max_devices_per_user"), base.maxDevicesPerUser, 1, 50),
       allowRegistration: parseBool(map.get("allow_registration"), base.allowRegistration),
       allowTempPairing: parseBool(map.get("allow_temp_pairing"), base.allowTempPairing),
       maintenanceMode: parseBool(map.get("maintenance_mode"), base.maintenanceMode),

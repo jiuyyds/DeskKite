@@ -233,7 +233,7 @@ dependencies = [
 
 [[package]]
 name = "freedesk-core"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "aes",
  "hex",
@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "freedesk-daemon"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "freedesk-core",
  "freedesk-windows-clipboard",
@@ -272,7 +272,7 @@ dependencies = [
 
 [[package]]
 name = "freedesk-windows-clipboard"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "freedesk-core",
  "futures-util",
@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "freedesk-windows-ipc"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "freedesk-core",
  "serde",
@@ -1221,7 +1221,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "steeddesk-apple"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "freedesk-core",
  "libc",

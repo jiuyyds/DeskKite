@@ -77,9 +77,9 @@ pub const QUALITY_TIERS: [QualityTierSpec; 4] = [
         fps: 60,
         bitrate_kbps: 16_000,
         require_p2p: true,
-        min_throughput_mbps: 20.0,
-        max_rtt_ms: 60.0,
-        max_packet_loss_pct: 0.5,
+        min_throughput_mbps: 12.0,
+        max_rtt_ms: 80.0,
+        max_packet_loss_pct: 1.0,
     },
     QualityTierSpec {
         id: QualityTierId::High,
@@ -89,9 +89,9 @@ pub const QUALITY_TIERS: [QualityTierSpec; 4] = [
         fps: 60,
         bitrate_kbps: 6_000,
         require_p2p: false,
-        min_throughput_mbps: 8.0,
-        max_rtt_ms: 100.0,
-        max_packet_loss_pct: 1.5,
+        min_throughput_mbps: 5.0,
+        max_rtt_ms: 120.0,
+        max_packet_loss_pct: 2.0,
     },
     QualityTierSpec {
         id: QualityTierId::Balanced,
@@ -101,9 +101,9 @@ pub const QUALITY_TIERS: [QualityTierSpec; 4] = [
         fps: 60,
         bitrate_kbps: 3_000,
         require_p2p: false,
-        min_throughput_mbps: 3.5,
-        max_rtt_ms: 160.0,
-        max_packet_loss_pct: 2.5,
+        min_throughput_mbps: 2.5,
+        max_rtt_ms: 180.0,
+        max_packet_loss_pct: 3.0,
     },
     QualityTierSpec {
         id: QualityTierId::Smooth,
@@ -319,8 +319,8 @@ mod tests {
 
         let dip = NetworkSample {
             is_p2p: true,
-            throughput_mbps: 16.0,
-            rtt_ms: 75.0,
+            throughput_mbps: 9.0,
+            rtt_ms: 95.0,
             packet_loss_pct: 0.2,
         };
         now += 2000;
@@ -336,9 +336,9 @@ mod tests {
         // Relay weak network -> Smooth
         let weak = NetworkSample {
             is_p2p: false,
-            throughput_mbps: 3.0,
-            rtt_ms: 140.0,
-            packet_loss_pct: 2.0,
+            throughput_mbps: 2.0,
+            rtt_ms: 200.0,
+            packet_loss_pct: 3.5,
         };
         for _ in 0..2 {
             now += 2000;

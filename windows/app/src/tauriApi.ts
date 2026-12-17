@@ -4,9 +4,11 @@ import type {
   AppBootstrapState,
   DaemonStatus,
   DeviceRecord,
+  DeviceSpeedProbeResult,
   DisplayReport,
   LanConsentStatus,
   LanRequestSubmitResult,
+  LoginOutcome,
   OcrRecognitionResult,
   OtpSentResult,
   QualityMode,
@@ -46,6 +48,22 @@ export const api = {
       meshSecret: params.meshSecret,
       qualityMode: params.qualityMode,
       forceVirtualDisplay: params.forceVirtualDisplay,
+    }),
+  probeDeviceSpeed: (params: {
+    targetIp: string | null;
+    lanIps?: string[];
+    expectedDeviceId?: string;
+    expectedPairingCode?: string;
+    gatewayPort?: number;
+    meshSecret: string | null;
+  }) =>
+    invoke<DeviceSpeedProbeResult>("probe_device_speed", {
+      targetIp: params.targetIp,
+      lanIps: params.lanIps,
+      expectedDeviceId: params.expectedDeviceId,
+      expectedPairingCode: params.expectedPairingCode,
+      gatewayPort: params.gatewayPort,
+      meshSecret: params.meshSecret,
     }),
   openRemoteViewer: (params: {
     targetIp: string;
@@ -95,11 +113,14 @@ export const api = {
     invoke<OcrRecognitionResult>("recognize_image_ocr", { pngBytes }),
   sendEmailOtp: (email: string) => invoke<OtpSentResult>("send_email_otp", { email }),
   loginWithOtp: (email: string, code: string, deviceName: string | null) =>
-    invoke<DaemonStatus>("login_with_otp", { email, code, deviceName }),
+    invoke<LoginOutcome>("login_with_otp", { email, code, deviceName }),
   loginWithPassword: (email: string, password: string, deviceName: string | null) =>
-    invoke<DaemonStatus>("login_with_password", { email, password, deviceName }),
+    invoke<LoginOutcome>("login_with_password", { email, password, deviceName }),
   registerWithPassword: (email: string, password: string, deviceName: string | null) =>
-    invoke<DaemonStatus>("register_with_password", { email, password, deviceName }),
+    invoke<LoginOutcome>("register_with_password", { email, password, deviceName }),
+  completeLoginWithEviction: (evictDeviceId: string, deviceName: string | null) =>
+    invoke<DaemonStatus>("complete_login_with_eviction", { evictDeviceId, deviceName }),
+  cancelPendingLogin: () => invoke<void>("cancel_pending_login"),
   setPasswordWithOtp: (code: string, newPassword: string) =>
     invoke<DaemonStatus>("set_password_with_otp", { code, newPassword }),
   changePassword: (oldPassword: string, newPassword: string) =>
@@ -108,6 +129,8 @@ export const api = {
     invoke<void>("reset_password_with_otp", { email, code, newPassword }),
   logout: () => invoke<void>("logout"),
   listDevices: () => invoke<DeviceRecord[]>("list_devices"),
+  reorderDevices: (deviceIds: string[]) =>
+    invoke<DeviceRecord[]>("reorder_devices", { deviceIds }),
   renameDevice: (deviceId: string, deviceName: string) =>
     invoke<void>("rename_device", { deviceId, deviceName }),
   deleteDevice: (deviceId: string) => invoke<void>("delete_device", { deviceId }),
@@ -188,6 +211,9 @@ export const api = {
     invoke<void>("set_tray_state", { trayState }),
   getTrayHidden: () => invoke<boolean>("get_tray_hidden"),
   setTrayHidden: (hidden: boolean) => invoke<boolean>("set_tray_hidden", { hidden }),
+  getQuickConnectHotkeys: () => invoke<string[]>("get_quick_connect_hotkeys"),
+  setQuickConnectHotkeys: (hotkeysList: string[]) =>
+    invoke<string[]>("set_quick_connect_hotkeys", { hotkeysList }),
   setControlledNoticeExpanded: (expanded: boolean) =>
     invoke<void>("set_controlled_notice_expanded", { expanded }),
   getControlledNoticeHidden: () => invoke<boolean>("get_controlled_notice_hidden"),

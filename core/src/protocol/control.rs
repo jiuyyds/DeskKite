@@ -99,6 +99,7 @@ pub struct StreamOptions {
     pub prefer_hevc: bool,
     pub auto_abr: bool,
     pub view_only: bool,
+    pub res_locked: Option<bool>,
 }
 
 impl StreamOptions {
@@ -125,10 +126,16 @@ impl StreamOptions {
                 .get("view_only")
                 .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
                 .unwrap_or(false),
+            res_locked: params.get("res_locked").map(|s| {
+                s == "1" || s.eq_ignore_ascii_case("true")
+            }),
         }
     }
 
     pub fn user_res_locked(&self) -> bool {
+        if let Some(explicit) = self.res_locked {
+            return explicit || !self.auto_abr;
+        }
         (self.max_width > 0 && self.max_height > 0) || !self.auto_abr
     }
 
@@ -275,5 +282,19 @@ mod tests {
         assert!(StreamOptions::from_query(&parse_query_params("view_only=1")).view_only);
         assert!(StreamOptions::from_query(&parse_query_params("view_only=TRUE")).view_only);
         assert!(!StreamOptions::from_query(&parse_query_params("view_only=0")).view_only);
+    }
+
+    #[test]
+    fn explicit_res_locked_zero_allows_auto_abr_to_recover_native_resolution() {
+        let auto_low_start = StreamOptions::from_query(&parse_query_params(
+            "width=1920&height=1080&abr=1&res_locked=0",
+        ));
+        assert!(auto_low_start.auto_abr);
+        assert!(!auto_low_start.user_res_locked());
+
+        let manual_locked = StreamOptions::from_query(&parse_query_params(
+            "width=1920&height=1080&abr=1&res_locked=1",
+        ));
+        assert!(manual_locked.user_res_locked());
     }
 }

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link2, Monitor, Settings } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
+import { Info, Link2, Monitor, Settings } from "lucide-react";
 import appIcon from "./assets/app-icon.png";
+import { createDeviceResolver } from "./accountDevices";
+import { AboutView } from "./components/AboutView";
 import { ControlledNotice } from "./components/ControlledNotice";
 import { DashboardView } from "./components/DashboardView";
 import { LanConsentDialog } from "./components/LanConsentDialog";
@@ -34,7 +37,9 @@ function MainApp() {
   const { t } = useI18n();
   const [boot, setBoot] = useState<AppBootstrapState | null>(null);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
-  const [activeTab, setActiveTab] = useState<"devices" | "pairing" | "settings">("devices");
+  const [quickHotkeys, setQuickHotkeys] = useState<string[]>(["", "", "", "", "", ""]);
+  const [quickConnectToast, setQuickConnectToast] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<"devices" | "pairing" | "settings" | "about">("devices");
   const [guestPairing, setGuestPairing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const lastNoticedController = useRef<string | null>(null);
@@ -42,6 +47,12 @@ function MainApp() {
   const lastTrayStateRef = useRef<"standing" | "rearing" | "galloping" | null>(null);
   const wasLoggedInRef = useRef<boolean>(false);
   const pipeMissCountRef = useRef<number>(0);
+  const latestBootRef = useRef<AppBootstrapState | null>(null);
+  const latestDevicesRef = useRef<DeviceRecord[]>([]);
+  const quickConnectBusyRef = useRef<boolean>(false);
+
+  latestBootRef.current = boot;
+  latestDevicesRef.current = devices;
 
   const applyBootstrap = useCallback((b: AppBootstrapState) => {
     if (b.daemon_connected) {
@@ -104,6 +115,115 @@ function MainApp() {
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [loadAll, applyBootstrap]);
+
+  useEffect(() => {
+    let active = true;
+    const syncHotkeys = (list: string[]) => {
+      const padded = ["", "", "", "", "", ""];
+      list.slice(0, 6).forEach((v, i) => {
+        padded[i] = v ?? "";
+      });
+      setQuickHotkeys(padded);
+    };
+    api
+      .getQuickConnectHotkeys()
+      .then((list) => {
+        if (active) syncHotkeys(list);
+      })
+      .catch(() => {});
+
+    let unlistenChanged: (() => void) | null = null;
+    let unlistenSlot: (() => void) | null = null;
+
+    void listen<string[]>("quick-connect-hotkeys-changed", (ev) => {
+      if (active && Array.isArray(ev.payload)) {
+        syncHotkeys(ev.payload);
+      }
+    }).then((fn) => {
+      if (active) unlistenChanged = fn;
+      else fn();
+    });
+
+    void listen<number>("quick-connect-slot", (ev) => {
+      if (!active || quickConnectBusyRef.current) return;
+      const slot = Number(ev.payload);
+      if (!Number.isInteger(slot) || slot < 1 || slot > 6) return;
+
+      void (async () => {
+        quickConnectBusyRef.current = true;
+        try {
+          const curBoot = latestBootRef.current;
+          if (!curBoot?.status.logged_in) return;
+          if (curBoot.status.active_controlled_by) {
+            setQuickConnectToast(
+              t("controlledLockBanner", { name: curBoot.status.active_controlled_by }),
+            );
+            return;
+          }
+          let curDevices = latestDevicesRef.current;
+          if (curDevices.length < slot) {
+            try {
+              curDevices = await api.listDevices();
+              setDevices(curDevices);
+            } catch {}
+          }
+          const target = curDevices[slot - 1];
+          if (!target) {
+            setQuickConnectToast(t("quickHotkeyNoDevice", { n: slot }));
+            return;
+          }
+          const resolveDevice = createDeviceResolver(curBoot.status);
+          const { isSelf, canConnect, targetIp, lanIps } = resolveDevice(target);
+          if (isSelf) {
+            setQuickConnectToast(t("quickHotkeyIsSelf", { n: slot, name: target.device_name }));
+            return;
+          }
+          if (!canConnect || (!targetIp && lanIps.length === 0)) {
+            setQuickConnectToast(t("quickHotkeyUnavailable", { n: slot, name: target.device_name }));
+            return;
+          }
+          const res = await api.startRemoteControl({
+            targetIp,
+            lanIps,
+            expectedDeviceId: target.id,
+            targetName: target.device_name,
+            meshSecret: null,
+            qualityMode: "auto",
+            forceVirtualDisplay: target.prefer_virtual_display,
+          });
+          await api.openRemoteViewer({
+            targetIp: res.target_ip,
+            streamPort: res.stream_port,
+            meshSecret: res.mesh_secret,
+            targetName: res.target_name,
+            width: res.tier.width,
+            height: res.tier.height,
+            fps: res.tier.fps,
+            bitrateKbps: res.tier.bitrate_kbps,
+            qualityMode: "auto",
+            measuredMbps: res.measured_mbps,
+            measuredRttMs: res.measured_rtt_ms,
+            route: res.route,
+            viewOnly: false,
+          });
+          setQuickConnectToast(null);
+        } catch (err) {
+          setQuickConnectToast(String(err));
+        } finally {
+          quickConnectBusyRef.current = false;
+        }
+      })();
+    }).then((fn) => {
+      if (active) unlistenSlot = fn;
+      else fn();
+    });
+
+    return () => {
+      active = false;
+      if (unlistenChanged) unlistenChanged();
+      if (unlistenSlot) unlistenSlot();
+    };
+  }, [t]);
 
   useEffect(() => {
     const controller = boot?.status.active_controlled_by ?? null;
@@ -256,6 +376,15 @@ function MainApp() {
             <Settings size={17} />
             <span>{t("navSettings")}</span>
           </button>
+          <button
+            type="button"
+            title={t("navAbout")}
+            className={activeTab === "about" ? "active" : ""}
+            onClick={() => setActiveTab("about")}
+          >
+            <Info size={17} />
+            <span>{t("navAbout")}</span>
+          </button>
         </nav>
 
         <div className="sidebar-foot">
@@ -267,6 +396,18 @@ function MainApp() {
       </aside>
 
       <main className="main-content">
+        {quickConnectToast && (
+          <div className="alert info" style={{ marginBottom: 14 }}>
+            <span>{quickConnectToast}</span>
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => setQuickConnectToast(null)}
+            >
+              ×
+            </button>
+          </div>
+        )}
         <div key={activeTab} className="view-transition">
           {activeTab === "devices" ? (
             <DashboardView
@@ -274,10 +415,12 @@ function MainApp() {
               devices={devices}
               display={boot.display}
               daemonConnected={boot.daemon_connected}
+              quickHotkeys={quickHotkeys}
               onRefresh={loadAll}
               onStatusChange={(next) =>
                 setBoot((prev) => (prev ? { ...prev, status: next } : prev))
               }
+              onDevicesReorder={setDevices}
             />
           ) : activeTab === "pairing" ? (
             <TempPairingView
@@ -287,9 +430,10 @@ function MainApp() {
               lanPeers={boot.status.lan_peers ?? []}
               onRefresh={loadAll}
             />
-          ) : (
+          ) : activeTab === "settings" ? (
             <SettingsView
               status={boot.status}
+              devices={devices}
               apiBaseUrl={boot.api_base_url}
               onStatusChange={(next) =>
                 setBoot((prev) => (prev ? { ...prev, status: next } : prev))
@@ -299,6 +443,8 @@ function MainApp() {
                 await loadAll();
               }}
             />
+          ) : (
+            <AboutView />
           )}
         </div>
       </main>

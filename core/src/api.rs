@@ -49,6 +49,12 @@ pub enum ApiError {
         code: String,
         message: String,
     },
+    #[error("{message}")]
+    DeviceLimitReached {
+        max_devices: u32,
+        message: String,
+        devices: Vec<DeviceRecord>,
+    },
     #[error("unexpected api response: {0}")]
     InvalidResponse(String),
 }
@@ -110,6 +116,8 @@ pub struct DeviceRecord {
     pub prefer_virtual_display: bool,
     #[serde(default)]
     pub is_offline: bool,
+    #[serde(default)]
+    pub sort_order: i64,
     pub last_seen_at: i64,
     pub created_at: i64,
 }
@@ -131,6 +139,8 @@ pub struct RegisterDeviceRequest {
     pub lan_ips: Vec<String>,
     pub allow_remote: bool,
     pub prefer_virtual_display: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evict_device_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -255,6 +265,10 @@ struct ApiErrorEnvelope {
 struct ApiErrorBody {
     code: String,
     message: String,
+    #[serde(default)]
+    max_devices: Option<u32>,
+    #[serde(default)]
+    devices: Option<Vec<DeviceRecord>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -317,6 +331,13 @@ impl ApiClient {
         if !status.is_success() {
             if let Ok(env) = serde_json::from_str::<ApiErrorEnvelope>(&text) {
                 if let Some(err) = env.error {
+                    if err.code == "DEVICE_LIMIT_REACHED" {
+                        return Err(ApiError::DeviceLimitReached {
+                            max_devices: err.max_devices.unwrap_or(6),
+                            message: err.message,
+                            devices: err.devices.unwrap_or_default(),
+                        });
+                    }
                     return Err(ApiError::Remote {
                         status: status.as_u16(),
                         code: err.code,
@@ -559,6 +580,22 @@ impl ApiClient {
             .http
             .get(format!("{}/api/devices", self.base_url))
             .bearer_auth(access_token)
+            .send()
+            .await?;
+        let env: DevicesEnvelope = Self::parse_json(res).await?;
+        Ok(env.devices)
+    }
+
+    pub async fn reorder_devices(
+        &self,
+        access_token: &str,
+        device_ids: &[String],
+    ) -> Result<Vec<DeviceRecord>, ApiError> {
+        let res = self
+            .http
+            .put(format!("{}/api/devices/reorder", self.base_url))
+            .bearer_auth(access_token)
+            .json(&serde_json::json!({ "device_ids": device_ids }))
             .send()
             .await?;
         let env: DevicesEnvelope = Self::parse_json(res).await?;

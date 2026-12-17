@@ -146,6 +146,7 @@ function formatDevice(device: DeviceRow) {
     allow_remote: device.allow_remote === 1,
     prefer_virtual_display: device.prefer_virtual_display === 1,
     is_offline: device.is_offline === 1,
+    sort_order: device.sort_order ?? 0,
     last_seen_at: device.last_seen_at,
     created_at: device.created_at,
   };
@@ -664,10 +665,20 @@ async function handleMe(env: Env, auth: JwtPayload): Promise<Response> {
   });
 }
 
+async function listUserDevicesOrdered(env: Env, userId: string): Promise<DeviceRow[]> {
+  const result = await env.DB.prepare(
+    "SELECT * FROM devices WHERE user_id = ? ORDER BY sort_order ASC, created_at ASC, id ASC",
+  )
+    .bind(userId)
+    .all<DeviceRow>();
+  return result.results ?? [];
+}
+
 async function handleRegisterDevice(
   request: Request,
   env: Env,
   auth: JwtPayload,
+  cfg: RuntimeConfig,
 ): Promise<Response> {
   const body = await readJsonBody<{
     id?: string;
@@ -680,6 +691,7 @@ async function handleRegisterDevice(
     lan_ips?: unknown;
     allow_remote?: boolean;
     prefer_virtual_display?: boolean;
+    evict_device_id?: string | null;
   }>(request);
 
   if (!body || typeof body.hostname !== "string" || !body.hostname.trim()) {
@@ -750,9 +762,60 @@ async function handleRegisterDevice(
       )
       .run();
   } else {
+    const currentDevices = await listUserDevicesOrdered(env, auth.sub);
+    const maxDevices = Math.max(1, cfg.maxDevicesPerUser);
+    let nextSortOrder =
+      currentDevices.reduce((maxVal, d, idx) => Math.max(maxVal, d.sort_order ?? 0, idx + 1), 0) + 1;
+
+    if (currentDevices.length >= maxDevices) {
+      const evictId =
+        typeof body.evict_device_id === "string" && body.evict_device_id.trim()
+          ? body.evict_device_id.trim()
+          : "";
+      const evictTarget = evictId ? currentDevices.find((d) => d.id === evictId) : undefined;
+      if (!evictTarget) {
+        return json(
+          {
+            ok: false,
+            error: {
+              code: "DEVICE_LIMIT_REACHED",
+              message: `当前账号最多可绑定 ${maxDevices} 台电脑，请选择需要踢出的设备`,
+              max_devices: maxDevices,
+              devices: currentDevices.map(formatDevice),
+            },
+          },
+          409,
+        );
+      }
+
+      if ((evictTarget.sort_order ?? 0) > 0) {
+        nextSortOrder = evictTarget.sort_order ?? nextSortOrder;
+      }
+
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM refresh_tokens WHERE device_id = ? AND user_id = ?").bind(
+          evictTarget.id,
+          auth.sub,
+        ),
+        env.DB.prepare("DELETE FROM devices WHERE id = ? AND user_id = ?").bind(
+          evictTarget.id,
+          auth.sub,
+        ),
+      ]);
+
+      if (env.UPDATE_HUB) {
+        try {
+          const hub = env.UPDATE_HUB.get(env.UPDATE_HUB.idFromName("global"));
+          await hub.kickDevice(evictTarget.id, "evicted");
+        } catch (err) {
+          console.error("UpdateHub kickDevice (evicted) error:", err);
+        }
+      }
+    }
+
     await env.DB.prepare(
-      `INSERT INTO devices (id, user_id, device_name, hostname, os, device_pubkey, machine_id, virtual_ip, lan_ips, allow_remote, prefer_virtual_display, is_offline, last_seen_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      `INSERT INTO devices (id, user_id, device_name, hostname, os, device_pubkey, machine_id, virtual_ip, lan_ips, allow_remote, prefer_virtual_display, is_offline, sort_order, last_seen_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
     )
       .bind(
         targetId,
@@ -766,6 +829,7 @@ async function handleRegisterDevice(
         lanIpsJson,
         allowRemote,
         preferVirtualDisplay,
+        nextSortOrder,
         now,
         now,
       )
@@ -787,15 +851,58 @@ async function handleRegisterDevice(
 }
 
 async function handleListDevices(env: Env, auth: JwtPayload): Promise<Response> {
-  const result = await env.DB.prepare(
-    "SELECT * FROM devices WHERE user_id = ? ORDER BY last_seen_at DESC",
-  )
-    .bind(auth.sub)
-    .all<DeviceRow>();
-
+  const devices = await listUserDevicesOrdered(env, auth.sub);
   return json({
     ok: true,
-    devices: (result.results ?? []).map(formatDevice),
+    devices: devices.map(formatDevice),
+  });
+}
+
+async function handleReorderDevices(
+  request: Request,
+  env: Env,
+  auth: JwtPayload,
+): Promise<Response> {
+  const body = await readJsonBody<{ device_ids?: unknown }>(request);
+  if (!body || !Array.isArray(body.device_ids)) {
+    return errorJson("INVALID_INPUT", "device_ids array is required", 400);
+  }
+
+  const currentDevices = await listUserDevicesOrdered(env, auth.sub);
+  const ownedIds = new Set(currentDevices.map((d) => d.id));
+  const orderedIds: string[] = [];
+  const seen = new Set<string>();
+
+  for (const raw of body.device_ids) {
+    if (typeof raw !== "string") continue;
+    const id = raw.trim();
+    if (!ownedIds.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    orderedIds.push(id);
+  }
+  for (const dev of currentDevices) {
+    if (!seen.has(dev.id)) {
+      seen.add(dev.id);
+      orderedIds.push(dev.id);
+    }
+  }
+
+  if (orderedIds.length > 0) {
+    await env.DB.batch(
+      orderedIds.map((id, idx) =>
+        env.DB.prepare("UPDATE devices SET sort_order = ? WHERE id = ? AND user_id = ?").bind(
+          idx + 1,
+          id,
+          auth.sub,
+        ),
+      ),
+    );
+  }
+
+  const updated = await listUserDevicesOrdered(env, auth.sub);
+  return json({
+    ok: true,
+    devices: updated.map(formatDevice),
   });
 }
 
@@ -1678,7 +1785,10 @@ export default {
         return finalize(await handleChangePassword(request, env, auth));
       }
       if (method === "POST" && path === "/api/devices/register") {
-        return finalize(await handleRegisterDevice(request, env, auth));
+        return finalize(await handleRegisterDevice(request, env, auth, cfg));
+      }
+      if (method === "PUT" && path === "/api/devices/reorder") {
+        return finalize(await handleReorderDevices(request, env, auth));
       }
       if (method === "GET" && path === "/api/devices") {
         return finalize(await handleListDevices(env, auth));

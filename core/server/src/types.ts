@@ -66,6 +66,7 @@ export interface DeviceRow {
   allow_remote: number;
   prefer_virtual_display: number;
   is_offline?: number;
+  sort_order?: number;
   last_seen_at: number;
   created_at: number;
 }

@@ -527,6 +527,104 @@ async function main() {
     assert.equal(loginAfterReset.status, 200);
   }
 
+  // 13. Max 6 devices per user, fixed sort_order, reorder, and 7th-device eviction
+  const emailQuota = `quota-${suffix}@example.com`;
+  const regQuotaUser = await req("/api/auth/register", {
+    method: "POST",
+    body: { email: emailQuota, password },
+  });
+  assert.equal(regQuotaUser.status, 201);
+  const quotaToken = regQuotaUser.json.access_token;
+
+  const boundIds = [];
+  for (let i = 1; i <= 6; i++) {
+    const r = await req("/api/devices/register", {
+      method: "POST",
+      token: quotaToken,
+      body: {
+        id: `quota-dev-${suffix}-${i}`,
+        machine_id: `machine-quota-${suffix}-${i}`,
+        device_name: `PC-${i}`,
+        hostname: `HOST-${i}`,
+        os: "windows",
+      },
+    });
+    assert.equal(r.status, 201);
+    boundIds.push(r.json.device.id);
+  }
+
+  // Reorder devices: move PC-6 to first, PC-1 to last
+  const desiredOrder = [boundIds[5], boundIds[1], boundIds[2], boundIds[3], boundIds[4], boundIds[0]];
+  const reorderRes = await req("/api/devices/reorder", {
+    method: "PUT",
+    token: quotaToken,
+    body: { device_ids: desiredOrder },
+  });
+  assert.equal(reorderRes.status, 200);
+  assert.deepEqual(
+    reorderRes.json.devices.map((d) => d.id),
+    desiredOrder,
+  );
+
+  // List devices must preserve exact fixed sort_order
+  const listedOrder = await req("/api/devices", { token: quotaToken });
+  assert.equal(listedOrder.status, 200);
+  assert.deepEqual(
+    listedOrder.json.devices.map((d) => d.id),
+    desiredOrder,
+  );
+
+  // Re-registering an existing machine_id must succeed without hitting quota
+  const reLoginExisting = await req("/api/devices/register", {
+    method: "POST",
+    token: quotaToken,
+    body: {
+      machine_id: `machine-quota-${suffix}-2`,
+      device_name: "PC-2-Renamed",
+      hostname: "HOST-2",
+      os: "windows",
+    },
+  });
+  assert.equal(reLoginExisting.status, 200);
+
+  // 7th distinct device without evict_device_id must return 409 DEVICE_LIMIT_REACHED with 6 devices
+  const seventhBlocked = await req("/api/devices/register", {
+    method: "POST",
+    token: quotaToken,
+    body: {
+      id: `quota-dev-${suffix}-7`,
+      machine_id: `machine-quota-${suffix}-7`,
+      device_name: "PC-7",
+      hostname: "HOST-7",
+      os: "windows",
+    },
+  });
+  assert.equal(seventhBlocked.status, 409);
+  assert.equal(seventhBlocked.json.error.code, "DEVICE_LIMIT_REACHED");
+  assert.equal(seventhBlocked.json.error.max_devices, 6);
+  assert.equal(seventhBlocked.json.error.devices.length, 6);
+
+  // 7th device with evict_device_id evicts chosen device and binds at its slot
+  const evictId = boundIds[2];
+  const seventhOk = await req("/api/devices/register", {
+    method: "POST",
+    token: quotaToken,
+    body: {
+      id: `quota-dev-${suffix}-7`,
+      machine_id: `machine-quota-${suffix}-7`,
+      device_name: "PC-7",
+      hostname: "HOST-7",
+      os: "windows",
+      evict_device_id: evictId,
+    },
+  });
+  assert.equal(seventhOk.status, 201);
+  const afterEvict = await req("/api/devices", { token: quotaToken });
+  assert.equal(afterEvict.status, 200);
+  assert.equal(afterEvict.json.devices.length, 6);
+  assert.ok(!afterEvict.json.devices.some((d) => d.id === evictId));
+  assert.ok(afterEvict.json.devices.some((d) => d.id === `quota-dev-${suffix}-7`));
+
   console.log("ALL API INTEGRATION TESTS PASSED.");
 }
 

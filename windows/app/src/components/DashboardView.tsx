@@ -2,6 +2,8 @@ import { useEffect, useState, type CSSProperties } from "react";
 import {
   Activity,
   Eye,
+  Gauge,
+  GripVertical,
   Laptop,
   Monitor,
   Play,
@@ -16,6 +18,7 @@ import { createDeviceResolver } from "../accountDevices";
 import type {
   DaemonStatus,
   DeviceRecord,
+  DeviceSpeedProbeResult,
   DisplayReport,
   QualityMode,
   RuntimeStatus,
@@ -27,8 +30,10 @@ interface DashboardViewProps {
   devices: DeviceRecord[];
   display: DisplayReport | null;
   daemonConnected: boolean;
+  quickHotkeys: string[];
   onRefresh: () => Promise<void>;
   onStatusChange: (next: DaemonStatus) => void;
+  onDevicesReorder: (next: DeviceRecord[]) => void;
 }
 
 function formatLastSeen(
@@ -53,8 +58,10 @@ export function DashboardView({
   devices,
   display,
   daemonConnected,
+  quickHotkeys,
   onRefresh,
   onStatusChange,
+  onDevicesReorder,
 }: DashboardViewProps) {
   const { t } = useI18n();
   const [refreshing, setRefreshing] = useState(false);
@@ -62,6 +69,10 @@ export function DashboardView({
     id: string;
     viewOnly: boolean;
   } | null>(null);
+  const [probingId, setProbingId] = useState<string | null>(null);
+  const [probeResults, setProbeResults] = useState<Record<string, DeviceSpeedProbeResult>>({});
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [qualityMode, setQualityMode] = useState<QualityMode>("auto");
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -106,6 +117,71 @@ export function DashboardView({
   async function handleDelete(deviceId: string) {
     await api.deleteDevice(deviceId);
     await onRefresh();
+  }
+
+  async function handleProbeSpeed(dev: DeviceRecord) {
+    setError(null);
+    const { targetIp, lanIps } = resolveDevice(dev);
+    if (!targetIp && lanIps.length === 0) {
+      setError(t("errNoVirtualIp"));
+      return;
+    }
+    setProbingId(dev.id);
+    try {
+      const res = await api.probeDeviceSpeed({
+        targetIp,
+        lanIps,
+        expectedDeviceId: dev.id,
+        meshSecret: null,
+      });
+      setProbeResults((prev) => ({ ...prev, [dev.id]: res }));
+      const routeLabel =
+        res.route === "lan"
+          ? t("lanDirectBadge")
+          : res.route === "p2p"
+            ? "P2P"
+            : t("routeRelayLabel");
+      setNotice(
+        t("manualProbeDone", {
+          name: dev.device_name,
+          route: routeLabel,
+          mbps: res.throughput_mbps.toFixed(1),
+          rtt: res.rtt_ms.toFixed(1),
+        }),
+      );
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setProbingId(null);
+    }
+  }
+
+  async function handleDropReorder(targetId: string) {
+    if (!dragId || dragId === targetId) {
+      setDragId(null);
+      setDragOverId(null);
+      return;
+    }
+    const fromIdx = devices.findIndex((d) => d.id === dragId);
+    const toIdx = devices.findIndex((d) => d.id === targetId);
+    if (fromIdx < 0 || toIdx < 0) {
+      setDragId(null);
+      setDragOverId(null);
+      return;
+    }
+    const next = [...devices];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    onDevicesReorder(next);
+    setDragId(null);
+    setDragOverId(null);
+    try {
+      const saved = await api.reorderDevices(next.map((d) => d.id));
+      onDevicesReorder(saved);
+    } catch (err) {
+      setError(String(err));
+      await onRefresh();
+    }
   }
 
   const resolveDevice = createDeviceResolver(status);
@@ -153,13 +229,19 @@ export function DashboardView({
         viewOnly,
       });
       setNotice(
-        t("streamStarted", {
-          name: res.target_name,
-          app: res.app_name,
-          tier: res.tier.label,
-          mbps: res.measured_mbps,
-          rtt: res.measured_rtt_ms,
-        }),
+        res.measured_mbps > 0
+          ? t("streamStarted", {
+              name: res.target_name,
+              app: res.app_name,
+              tier: res.tier.label,
+              mbps: res.measured_mbps,
+              rtt: res.measured_rtt_ms,
+            })
+          : t("streamStartedFast", {
+              name: res.target_name,
+              tier: res.tier.label,
+              rtt: res.measured_rtt_ms,
+            }),
       );
     } catch (err) {
       setError(String(err));
@@ -291,14 +373,44 @@ export function DashboardView({
           {devices.map((dev, idx) => {
             const { isSelf, peer, lanPeer, online, allowRemote, busy, canConnect } = resolveDevice(dev);
             const disabled = !canConnect || connectingState?.id === dev.id || isBeingControlled;
+            const probe = probeResults[dev.id];
+            const slotHotkey = idx < 6 ? quickHotkeys[idx] : "";
 
             return (
               <div
                 key={dev.id}
-                className={`device-card ${online ? "is-online" : "is-offline"}`}
+                draggable={renamingId !== dev.id}
+                onDragStart={(e) => {
+                  setDragId(dev.id);
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData("text/plain", dev.id);
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  if (dragOverId !== dev.id) setDragOverId(dev.id);
+                }}
+                onDragLeave={() => {
+                  if (dragOverId === dev.id) setDragOverId(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  void handleDropReorder(dev.id);
+                }}
+                onDragEnd={() => {
+                  setDragId(null);
+                  setDragOverId(null);
+                }}
+                className={`device-card ${online ? "is-online" : "is-offline"} ${
+                  dragId === dev.id ? "is-dragging" : ""
+                } ${dragOverId === dev.id && dragId !== dev.id ? "is-drag-over" : ""}`}
                 style={{ "--card-idx": Math.min(idx, 8) } as CSSProperties}
               >
                 <div className="device-top">
+                  <div className="device-drag-col" title={t("dragReorderHint")}>
+                    <span className="slot-badge">#{idx + 1}</span>
+                    <GripVertical size={14} className="drag-grip" />
+                  </div>
                   <div className="device-icon">
                     <Monitor size={20} />
                   </div>
@@ -334,6 +446,7 @@ export function DashboardView({
                           {dev.device_name}
                         </strong>
                         {isSelf && <span className="tag-self">{t("selfTag")}</span>}
+                        {slotHotkey && <kbd className="hotkey-pill">{slotHotkey}</kbd>}
                       </div>
                     )}
                     <span className="muted small">
@@ -348,7 +461,21 @@ export function DashboardView({
                     {isSelf ? t("selfOnline") : online ? t("online") : formatLastSeen(dev.last_seen_at, dev.is_offline, t)}
                   </span>
                   {!isSelf &&
-                    (lanPeer ? (
+                    (probe ? (
+                      <span
+                        className={`route-chip ${probe.route === "lan" ? "lan" : ""}`}
+                        title={probe.target_ip}
+                      >
+                        <Gauge size={11} />
+                        {probe.route === "lan"
+                          ? t("lanDirectBadge")
+                          : probe.route === "p2p"
+                            ? "P2P"
+                            : t("routeRelayLabel")}
+                        {" · "}
+                        {probe.rtt_ms.toFixed(0)}ms · {probe.throughput_mbps.toFixed(1)} Mbps
+                      </span>
+                    ) : lanPeer ? (
                       <span className="route-chip lan" title={lanPeer.lan_ip}>
                         <Zap size={11} />
                         {t("lanDirectBadge")}
@@ -386,6 +513,18 @@ export function DashboardView({
                                 ? t("controlDesktop")
                                 : t("offline")}
                   </button>
+                  {!isSelf && (
+                    <button
+                      type="button"
+                      className="btn-secondary btn-view-only"
+                      title={t("speedTestTitle")}
+                      disabled={!online || probingId === dev.id || connectingState?.id === dev.id}
+                      onClick={() => void handleProbeSpeed(dev)}
+                    >
+                      <Gauge size={14} className={probingId === dev.id ? "spin" : ""} />
+                      {probingId === dev.id ? t("speedTestingBtn") : t("speedTestBtn")}
+                    </button>
+                  )}
                   {!isSelf && (
                     <button
                       type="button"

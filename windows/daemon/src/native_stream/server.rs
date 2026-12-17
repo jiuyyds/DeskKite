@@ -845,7 +845,13 @@ fn run_capture_encode_loop(
         return;
     }
 
-    let mut abr = AbrController::new(bitrate_kbps, cfg.max_bitrate_kbps.load(Ordering::SeqCst));
+    let initial_auto_downscaled =
+        !cfg.user_res_locked.load(Ordering::SeqCst) && enc_w < src_w;
+    let mut abr = AbrController::with_downscaled(
+        bitrate_kbps,
+        cfg.max_bitrate_kbps.load(Ordering::SeqCst),
+        initial_auto_downscaled,
+    );
     let mut nv12 = Vec::new();
     if !encoder.is_gpu_zero_copy() {
         nv12.reserve((enc_w * enc_h * 3 / 2) as usize);
@@ -976,8 +982,8 @@ fn run_capture_encode_loop(
         // Pre-encode backpressure pacing: skip encoding BEFORE feeding the encoder so the
         // H.264/HEVC P-frame reference chain is never broken on the wire.
         let is_lan_stream = cfg.max_bitrate_kbps.load(Ordering::Relaxed) >= 25_000;
-        let max_in_flight = if is_lan_stream { 4 } else { 2 };
-        let max_client_q = if is_lan_stream { 5 } else { 3 };
+        let max_in_flight = if is_lan_stream { 4 } else { 3 };
+        let max_client_q = if is_lan_stream { 5 } else { 4 };
         let force_idr_pending = cfg.force_idr.load(Ordering::SeqCst);
         let in_flight = metrics.in_flight_frames.load(Ordering::Relaxed);
         let client_q = metrics.client_decode_queue.load(Ordering::Relaxed);

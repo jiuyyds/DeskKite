@@ -19,7 +19,7 @@ SteedDesk 后台服务器是一个**极致轻量、全球边缘低延迟、零�
 
 ### 1.2 核心架构约束
 - **零媒体面介入**：服务端绝不接收、转发或落盘任何桌面视频流、音频流、键鼠包、剪贴板内容或远程终端输出。
-- **全球边缘无服务器**：依托 Cloudflare Workers 全球边缘节点就近响应，D1 存储结构化元数据（已完成 `0001`~`0008` 8 个版本迁移），R2 托管客户端补丁与安装包，Durable Object (`UpdateHub`) 依托 **Hibernated WebSocket** 以极低成本维持全网在线设备长连接。
+- **全球边缘无服务器**：依托 Cloudflare Workers 全球边缘节点就近响应，D1 存储结构化元数据（已完成 `0001`~`0009` 9 个版本迁移），R2 托管客户端补丁与安装包，Durable Object (`UpdateHub`) 依托 **Hibernated WebSocket** 以极低成本维持全网在线设备长连接。
 - **易于私有化部署**：全部依赖均在标准 Cloudflare 免费/基础额度内可运行，用户可通过 `wrangler` 在 5 分钟内部署完全独立的私有控制面。
 
 ---
@@ -39,15 +39,17 @@ SteedDesk 后台服务器是一个**极致轻量、全球边缘低延迟、零�
 | `GET /api/me` | 获取当前登录用户画像（`id`、`email`、`has_password`、`created_at`）。 |
 
 ### 2.2 设备治理、去重与实时吊销踢出
-1. **设备注册与硬件指纹去重（`POST /api/devices/register`）**：
-   - 接收 `device_name`、`hostname`、`os`、`machine_id`（如 Windows `MachineGuid`）、`virtual_ip`、`lan_ips` 等字段。
-   - 同一账号下若存在相同 `machine_id` 的历史设备记录，自动复用原设备 ID 并刷新元数据，彻底解决重装客户端或重启产生重复设备的问题。
+1. **设备注册、硬件指纹去重与单账号 6 台上限（`POST /api/devices/register`）**：
+   - 接收 `device_name`、`hostname`、`os`、`machine_id`（如 Windows `MachineGuid`）、`virtual_ip`、`lan_ips` 及可选 `evict_device_id` 等字段。
+   - 同一账号下若存在相同 `id` 或 `machine_id` 的历史设备记录，自动复用原设备 ID（保留其原有 `sort_order`）并刷新元数据，不占用额外名额。
+   - **单账号最多绑定 6 台设备**（受 `system_settings.max_devices_per_user` 控制，默认 `6`）：当注册第 7 台新设备且未指定有效 `evict_device_id` 时，返回 `409 Conflict`（`code: "DEVICE_LIMIT_REACHED"`、`max_devices: 6`、`devices: [...]` 当前已绑定设备列表）；当携带合法 `evict_device_id` 时，原子删除被踢设备及其 Refresh Token、调用 `UpdateHub.kickDevice(evict_device_id, "evicted")` 强制其下线，并将新设备绑定至该槽位完成注册。
    - 对上报的 `lan_ips` 执行严格白名单清洗（仅保留私网 `10/8`、`172.16/12`、`192.168/16`，严格排除 EasyTier `10.144/16` 与公网地址，最多保留 8 个）。
 2. **2 分钟心跳与显式下线同步**：
    - `POST /api/devices/:id/heartbeat`：客户端每 **2 分钟**上报一次在线心跳，刷新 `last_seen_at`、`is_offline = 0`、`virtual_ip`、`lan_ips`、`allow_remote` 与 `prefer_virtual_display`。
    - `POST /api/devices/:id/offline`：客户端登出或正常退出时主动标记 `is_offline = 1`，让同账号其他端立即感知离线，无需等待心跳超时。
-3. **设备查询、编辑与实时吊销踢出**：
-   - `GET /api/devices`：返回同账号下所有设备列表及在线状态、上次活跃时间与 `lan_ips`。
+3. **固定设备排序、拖拽重排与实时吊销踢出**：
+   - `GET /api/devices`：按 `sort_order ASC, created_at ASC, id ASC` 固定顺序返回同账号下所有设备（含 `sort_order`、`lan_ips`、在线状态与上次活跃时间）。
+   - `PUT /api/devices/reorder`：接收 `{ device_ids: string[] }`，校验设备归属后批量更新 `devices.sort_order = 1..N` 并返回最新有序设备列表，实现跨端一致的固定排序。
    - `PATCH /api/devices/:id`：修改设备别名、允许被控开关或虚拟显示器偏好。
    - `DELETE /api/devices/:id`：删除设备记录、吊销该设备关联的 Refresh Token，并**立即调用 `UpdateHub.kickDevice(deviceId, "deleted")`** 向目标设备长连接推送 `{"type":"device_revoked","device_id":"...","reason":"deleted"}`，强制目标客户端瞬时下线退出。
 

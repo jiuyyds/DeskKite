@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { KeyRound, Link2, Mail, ShieldCheck } from "lucide-react";
+import { AlertTriangle, KeyRound, Link2, Mail, Monitor, ShieldCheck } from "lucide-react";
 import appIcon from "../assets/app-icon.png";
 import { SUPPORTED_LOCALES, useI18n, type LocaleCode } from "../i18n";
 import { api } from "../tauriApi";
-import type { DaemonStatus } from "../types";
+import type { DaemonStatus, DeviceRecord, LoginOutcome } from "../types";
 
 interface LoginViewProps {
   defaultHostname: string;
@@ -34,6 +34,12 @@ export function LoginView({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  const [evictionState, setEvictionState] = useState<{
+    maxDevices: number;
+    message: string;
+    devices: DeviceRecord[];
+    selectedId: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!deviceName && defaultHostname) {
@@ -112,20 +118,53 @@ export function LoginView({
         setPasswordMode("login");
         return;
       }
-      let status: DaemonStatus;
+      let outcome: LoginOutcome;
       if (tab === "otp") {
-        status = await api.loginWithOtp(email.trim(), code.trim(), alias);
+        outcome = await api.loginWithOtp(email.trim(), code.trim(), alias);
       } else if (passwordMode === "login") {
-        status = await api.loginWithPassword(email.trim(), password, alias);
+        outcome = await api.loginWithPassword(email.trim(), password, alias);
       } else {
-        status = await api.registerWithPassword(email.trim(), password, alias);
+        outcome = await api.registerWithPassword(email.trim(), password, alias);
       }
+      if (outcome.outcome === "device_limit_reached") {
+        setEvictionState({
+          maxDevices: outcome.max_devices,
+          message: outcome.message,
+          devices: outcome.devices,
+          selectedId: outcome.devices[outcome.devices.length - 1]?.id ?? "",
+        });
+        return;
+      }
+      onSuccess(outcome.status);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleConfirmEviction() {
+    if (!evictionState?.selectedId) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const alias = deviceName.trim() || null;
+      const status = await api.completeLoginWithEviction(evictionState.selectedId, alias);
+      setEvictionState(null);
       onSuccess(status);
     } catch (err) {
       setError(String(err));
     } finally {
       setBusy(false);
     }
+  }
+
+  async function handleCancelEviction() {
+    setEvictionState(null);
+    setError(null);
+    try {
+      await api.cancelPendingLogin();
+    } catch {}
   }
 
   return (
@@ -151,6 +190,70 @@ export function LoginView({
           </select>
         </div>
 
+        {evictionState ? (
+          <div className="eviction-panel panel-fade">
+            <div className="eviction-head">
+              <AlertTriangle size={18} />
+              <div>
+                <strong>{t("deviceLimitTitle", { max: evictionState.maxDevices })}</strong>
+                <p className="muted small">{t("deviceLimitDesc", { max: evictionState.maxDevices })}</p>
+              </div>
+            </div>
+
+            <div className="eviction-list">
+              {evictionState.devices.map((dev, idx) => {
+                const selected = evictionState.selectedId === dev.id;
+                const nowSec = Math.floor(Date.now() / 1000);
+                const online = !dev.is_offline && nowSec - dev.last_seen_at <= 300;
+                return (
+                  <button
+                    key={dev.id}
+                    type="button"
+                    className={`eviction-item ${selected ? "selected" : ""}`}
+                    onClick={() =>
+                      setEvictionState((prev) => (prev ? { ...prev, selectedId: dev.id } : null))
+                    }
+                  >
+                    <span className="slot-badge">#{idx + 1}</span>
+                    <Monitor size={15} className="eviction-icon" />
+                    <div className="eviction-meta">
+                      <strong>{dev.device_name}</strong>
+                      <span className="muted small">
+                        {dev.hostname} · {dev.os}
+                      </span>
+                    </div>
+                    <span className={`dot-label ${online ? "online" : "offline"}`}>
+                      <i className="dot" />
+                      {online ? t("online") : t("offline")}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {error && <div className="alert error">{error}</div>}
+
+            <div className="eviction-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={busy}
+                onClick={() => void handleCancelEviction()}
+              >
+                {t("evictionCancel")}
+              </button>
+              <button
+                type="button"
+                className="btn-danger"
+                disabled={busy || !evictionState.selectedId}
+                onClick={() => void handleConfirmEviction()}
+              >
+                {busy ? t("connecting") : t("evictionConfirm")}
+              </button>
+            </div>
+          </div>
+        ) : (
+        <>
         <div className="pill-tabs">
           <button
             type="button"
@@ -350,6 +453,8 @@ export function LoginView({
             {t("guestPairingBtn")}
           </button>
         </div>
+        </>
+        )}
 
         <div className="login-footer">
           <span className="inline-badge">

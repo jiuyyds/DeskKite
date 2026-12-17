@@ -48,6 +48,10 @@ impl EasyTierProcess {
             .arg(&cfg.rpc_portal)
             .arg("--latency-first=true")
             .arg("--multi-thread=true")
+            .arg("--default-protocol")
+            .arg("udp")
+            .arg("--compression")
+            .arg("none")
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 

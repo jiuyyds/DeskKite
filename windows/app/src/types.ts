@@ -107,8 +107,27 @@ export interface DeviceRecord {
   allow_remote: boolean;
   prefer_virtual_display: boolean;
   is_offline?: boolean;
+  sort_order?: number;
   last_seen_at: number;
   created_at: number;
+}
+
+export type LoginOutcome =
+  | { outcome: "logged_in"; status: DaemonStatus }
+  | {
+      outcome: "device_limit_reached";
+      max_devices: number;
+      message: string;
+      devices: DeviceRecord[];
+    };
+
+export interface DeviceSpeedProbeResult {
+  target_ip: string;
+  route: RouteKind;
+  is_p2p: boolean;
+  rtt_ms: number;
+  throughput_mbps: number;
+  recommended_tier: QualityTier;
 }
 
 export interface AppBootstrapState {
